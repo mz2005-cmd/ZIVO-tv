@@ -634,6 +634,11 @@ class _HomeScreenState extends State<HomeScreen> {
         _playingContextList = orderedList;
         _playingIndex = index;
         await _startChannelPlayback(channel);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_isFullScreen && _activeChannelFocusNode.canRequestFocus) {
+            _activeChannelFocusNode.requestFocus();
+          }
+        });
       }
     } else {
       _playingContextList = orderedList;
