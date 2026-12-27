@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -11,7 +12,6 @@ const String kGithubRepo = 'mz2005-cmd/ZIVO-tv';
 const String kLatestReleaseApi = 'https://api.github.com/repos/$kGithubRepo/releases/latest';
 const String kPortalUrl = 'https://mz2005-cmd.github.io/ZIVO-tv/upgrade.html';
 
-// SharedPreferences keys for Apollo-style settings
 const String kPrefAppLang = 'zivo_app_lang';
 const String kPrefSaveLogin = 'zivo_save_login';
 const String kPrefAnimations = 'zivo_animations';
@@ -69,8 +69,8 @@ class ZivoSettingsScreen extends StatefulWidget {
 }
 
 class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
-  // Active left-menu selection
-  String _selectedMenu = 'update';
+  // Opens at the top of the menu
+  String _selectedMenu = 'account';
 
   // Persisted settings
   String _appLanguage = 'System default';
@@ -107,7 +107,6 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
   String _pingMs = '--';
   String _speedStatus = 'Press Run Speed Test to check your TV connection.';
 
-  // Action feedback
   String? _actionMessage;
 
   static const List<String> _allLiveCategories = [
@@ -157,8 +156,7 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
 
   String _formatBytes(int bytes) {
     if (bytes <= 0) return 'Unknown';
-    final mb = bytes / (1024 * 1024);
-    return '${mb.toStringAsFixed(1)} MB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
   Future<void> _checkForUpdates() async {
@@ -168,15 +166,12 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     });
 
     try {
-      // 1. Check current installed build's release size if tagged on GitHub
       final currentTagUrl = 'https://api.github.com/repos/$kGithubRepo/releases/tags/v2.0.$_currentBuild';
       final curRes = await http.get(Uri.parse(currentTagUrl)).timeout(const Duration(seconds: 10));
       if (curRes.statusCode == 200) {
         final curJson = jsonDecode(curRes.body) as Map<String, dynamic>;
-        final curAssets = (curJson['assets'] as List<dynamic>? ?? []);
-        for (final a in curAssets) {
-          final name = (a['name'] as String? ?? '').toLowerCase();
-          if (name.endsWith('.apk')) {
+        for (final a in (curJson['assets'] as List<dynamic>? ?? [])) {
+          if ((a['name'] as String? ?? '').toLowerCase().endsWith('.apk')) {
             _currentApkSizeText = _formatBytes((a['size'] as num?)?.toInt() ?? 0);
             break;
           }
@@ -185,21 +180,16 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
         _currentApkSizeText = 'Local Build #$_currentBuild';
       }
 
-      // 2. Fetch latest release from GitHub
       final res = await http.get(Uri.parse(kLatestReleaseApi)).timeout(const Duration(seconds: 15));
-      if (res.statusCode != 200) {
-        throw Exception('GitHub API returned HTTP ${res.statusCode}');
-      }
+      if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
 
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       final tagName = (data['tag_name'] as String? ?? '').trim();
-      final assets = (data['assets'] as List<dynamic>? ?? []);
 
       String? apkUrl;
       int apkSize = 0;
-      for (final asset in assets) {
-        final name = (asset['name'] as String? ?? '').toLowerCase();
-        if (name.endsWith('.apk')) {
+      for (final asset in (data['assets'] as List<dynamic>? ?? [])) {
+        if ((asset['name'] as String? ?? '').toLowerCase().endsWith('.apk')) {
           apkUrl = asset['browser_download_url'] as String?;
           apkSize = (asset['size'] as num?)?.toInt() ?? 0;
           break;
@@ -220,7 +210,7 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
             ? 'New update available! ($tagName • $_latestApkSizeText)'
             : 'ZIVO is up to date (v$_currentVersion • Build $_currentBuild).';
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _checkingUpdate = false;
@@ -241,11 +231,8 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
 
     final client = http.Client();
     try {
-      final request = http.Request('GET', Uri.parse(_latestApkUrl!));
-      final response = await client.send(request);
-      if (response.statusCode != 200) {
-        throw Exception('Download failed (HTTP ${response.statusCode})');
-      }
+      final response = await client.send(http.Request('GET', Uri.parse(_latestApkUrl!)));
+      if (response.statusCode != 200) throw Exception('HTTP ${response.statusCode}');
 
       final totalBytes = response.contentLength ?? 0;
       final tempDir = await getTemporaryDirectory();
@@ -275,14 +262,10 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
         _updateStatusMsg = 'Download complete! Launching Android installer...';
       });
 
-      final result = await OpenFilex.open(
-        apkFile.path,
-        type: 'application/vnd.android.package-archive',
-      );
+      final result = await OpenFilex.open(apkFile.path, type: 'application/vnd.android.package-archive');
       if (mounted && result.type != ResultType.done) {
         setState(() {
-          _updateStatusMsg =
-              'Installer prompt: ${result.message}. Ensure "Install unknown apps" is enabled for ZIVO in TV Settings.';
+          _updateStatusMsg = 'Installer prompt: ${result.message}. Allow "Install unknown apps" for ZIVO in TV Settings.';
         });
       }
     } catch (e) {
@@ -310,22 +293,18 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
       final pingWatch = Stopwatch()..start();
       await http.head(Uri.parse('https://speed.cloudflare.com/__down?bytes=1')).timeout(const Duration(seconds: 8));
       pingWatch.stop();
-      final ping = pingWatch.elapsedMilliseconds;
 
       final dlWatch = Stopwatch()..start();
-      final res = await http
-          .get(Uri.parse('https://speed.cloudflare.com/__down?bytes=5000000'))
-          .timeout(const Duration(seconds: 20));
+      final res = await http.get(Uri.parse('https://speed.cloudflare.com/__down?bytes=5000000')).timeout(const Duration(seconds: 20));
       dlWatch.stop();
 
       final seconds = dlWatch.elapsedMilliseconds / 1000.0;
-      final bits = res.bodyBytes.length * 8;
-      final mbps = seconds > 0 ? (bits / seconds) / 1000000.0 : 0.0;
+      final mbps = seconds > 0 ? ((res.bodyBytes.length * 8) / seconds) / 1000000.0 : 0.0;
 
       if (!mounted) return;
       setState(() {
         _runningSpeedTest = false;
-        _pingMs = '$ping ms';
+        _pingMs = '${pingWatch.elapsedMilliseconds} ms';
         _speedMbps = '${mbps.toStringAsFixed(1)} Mbps';
         _speedStatus = mbps >= 25
             ? 'Excellent — Ready for 4K / UHD streams.'
@@ -347,9 +326,7 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
   String _currentClockText() {
     final now = DateTime.now();
     final hour12 = now.hour % 12 == 0 ? 12 : now.hour % 12;
-    final min = now.minute.toString().padLeft(2, '0');
-    final amPm = now.hour >= 12 ? 'PM' : 'AM';
-    return '$hour12:$min $amPm';
+    return '$hour12:${now.minute.toString().padLeft(2, '0')} ${now.hour >= 12 ? 'PM' : 'AM'}';
   }
 
   @override
@@ -359,101 +336,74 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            // Top Apollo-style Header
+            // Header
             Container(
-              padding: const EdgeInsets.fromLTRB(20, 14, 24, 12),
+              padding: const EdgeInsets.fromLTRB(20, 12, 24, 10),
               decoration: const BoxDecoration(
                 color: Color(0xFF0F1726),
                 border: Border(bottom: BorderSide(color: Colors.white10)),
               ),
               child: Row(
                 children: [
-                  _ApolloButton(
-                    icon: Icons.arrow_back,
-                    label: 'Back',
-                    compact: true,
-                    onTap: () => Navigator.pop(context),
-                  ),
+                  _ApolloButton(icon: Icons.arrow_back, label: 'Back', compact: true, onTap: () => Navigator.pop(context)),
                   const SizedBox(width: 16),
-                  const Text(
-                    'Profile & Settings',
-                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: Colors.white),
-                  ),
+                  const Text('Profile & Settings', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: Colors.white)),
                   const Spacer(),
                   if (_updateAvailable)
                     Container(
-                      margin: const EdgeInsets.only(right: 14),
+                      margin: const EdgeInsets.only(right: 12),
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF00A8E8),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: Text(
-                        'Update $_latestTag Available',
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black),
-                      ),
+                      decoration: BoxDecoration(color: const Color(0xFF00A8E8), borderRadius: BorderRadius.circular(14)),
+                      child: Text('Update $_latestTag Available', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black)),
                     ),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1A253A),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Text(
-                      _currentClockText(),
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.white70),
-                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    decoration: BoxDecoration(color: const Color(0xFF1A253A), borderRadius: BorderRadius.circular(16)),
+                    child: Text(_currentClockText(), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.white70)),
                   ),
                 ],
               ),
             ),
 
-            // 2-Pane Split Body (Left Menu + Right Live Detail Pane)
+            // 2-Pane Split Body
             Expanded(
               child: Row(
                 children: [
-                  // LEFT PANE
+                  // LEFT MENU (Boundary-locked at top & bottom)
                   Container(
-                    width: 340,
+                    width: 320,
                     color: const Color(0xFF0E1523),
                     child: ListView(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                      padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
                       children: [
+                        _leftNavRow(id: 'account', icon: Icons.account_circle, label: 'Account & Subscription', autofocus: true, blockUp: true),
                         _leftNavRow(id: 'language', icon: Icons.language, label: 'App Language', subtitle: _appLanguage),
                         _leftNavRow(id: 'save_login', icon: Icons.login, label: 'Save Log In'),
                         _leftNavRow(id: 'animations', icon: Icons.animation, label: 'App Animations'),
                         _leftNavRow(id: 'datetime', icon: Icons.schedule, label: 'Date & Time', subtitle: _timeZone),
-                        _leftNavRow(id: 'account', icon: Icons.account_circle, label: 'Account'),
                         _leftNavRow(id: 'content', icon: Icons.video_library, label: 'Content Settings'),
                         _leftNavRow(id: 'player', icon: Icons.play_circle_outline, label: 'Player Settings'),
                         _leftNavRow(id: 'audio', icon: Icons.audiotrack, label: 'Audio Settings'),
-                        const SizedBox(height: 10),
-                        _leftActionPill(
-                          id: 'update',
-                          icon: Icons.system_update,
-                          label: _updateAvailable ? 'App Update (New!)' : 'App Update & Version',
-                          autofocus: true,
-                        ),
-                        _leftActionPill(id: 'portal', icon: Icons.web, label: 'Portal'),
+                        const SizedBox(height: 8),
+                        _leftActionPill(id: 'update', icon: Icons.system_update, label: _updateAvailable ? 'App Update (New!)' : 'App Update & Version'),
                         _leftActionPill(id: 'devices', icon: Icons.devices, label: 'My Devices'),
                         _leftActionPill(id: 'diagnostic', icon: Icons.speed, label: 'Diagnostic & Speed Test'),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 6),
                         _leftNavRow(id: 'clear_cache', icon: Icons.cached, label: 'Clear Cache'),
                         _leftNavRow(id: 'clear_search', icon: Icons.history_toggle_off, label: 'Clear All Search History'),
                         _leftNavRow(id: 'clear_data', icon: Icons.delete_sweep, label: 'Clear All User Data'),
-                        _leftNavRow(id: 'logout', icon: Icons.logout, label: 'Log Out'),
+                        _leftNavRow(id: 'logout', icon: Icons.logout, label: 'Log Out', blockDown: true),
                       ],
                     ),
                   ),
 
-                  // Vertical Divider
                   Container(width: 1, color: Colors.white10),
 
                   // RIGHT PANE
                   Expanded(
                     child: Container(
                       color: const Color(0xFF121B2B),
-                      padding: const EdgeInsets.all(28),
+                      padding: const EdgeInsets.all(24),
                       child: _buildRightPane(),
                     ),
                   ),
@@ -471,12 +421,17 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     required IconData icon,
     required String label,
     String? subtitle,
+    bool autofocus = false,
+    bool blockUp = false,
+    bool blockDown = false,
   }) {
     final isSelected = _selectedMenu == id;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(bottom: 4),
       child: _ApolloFocusItem(
-        isSelected: isSelected,
+        autofocus: autofocus,
+        blockUp: blockUp,
+        blockDown: blockDown,
         backgroundColor: isSelected ? const Color(0xFF1B2B45) : Colors.transparent,
         onFocus: () => setState(() {
           _selectedMenu = id;
@@ -487,26 +442,16 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
           _actionMessage = null;
         }),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           child: Row(
             children: [
-              Icon(icon, size: 21, color: isSelected ? const Color(0xFF29B6F6) : Colors.white70),
-              const SizedBox(width: 12),
+              Icon(icon, size: 19, color: isSelected ? const Color(0xFF29B6F6) : Colors.white70),
+              const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                    color: Colors.white,
-                  ),
-                ),
+                child: Text(label, style: TextStyle(fontSize: 14, fontWeight: isSelected ? FontWeight.bold : FontWeight.w500, color: Colors.white)),
               ),
               if (subtitle != null)
-                Text(
-                  subtitle.split(' ').first,
-                  style: const TextStyle(fontSize: 12, color: Colors.white54),
-                ),
+                Text(subtitle.split(' ').first, style: const TextStyle(fontSize: 11, color: Colors.white54)),
             ],
           ),
         ),
@@ -514,18 +459,11 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     );
   }
 
-  Widget _leftActionPill({
-    required String id,
-    required IconData icon,
-    required String label,
-    bool autofocus = false,
-  }) {
+  Widget _leftActionPill({required String id, required IconData icon, required String label}) {
     final isSelected = _selectedMenu == id;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 6),
       child: _ApolloFocusItem(
-        autofocus: autofocus,
-        isSelected: isSelected,
         backgroundColor: isSelected ? const Color(0xFF0091EA) : const Color(0xFF1A4B7C),
         onFocus: () => setState(() {
           _selectedMenu = id;
@@ -536,17 +474,12 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
           _actionMessage = null;
         }),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           child: Row(
             children: [
-              Icon(icon, size: 20, color: Colors.white),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  label,
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white),
-                ),
-              ),
+              Icon(icon, size: 19, color: Colors.white),
+              const SizedBox(width: 10),
+              Expanded(child: Text(label, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white))),
             ],
           ),
         ),
@@ -556,11 +489,13 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
 
   Widget _buildRightPane() {
     switch (_selectedMenu) {
+      case 'account':
+        return _buildAccountSubscriptionPane();
       case 'update':
         return _buildUpdatePane();
       case 'language':
         return _buildRadioPane(
-          title: 'Language',
+          title: 'App Language',
           options: const ['System default', 'English', 'Español', 'Français', 'العربية', 'اردو'],
           currentValue: _appLanguage,
           onSelected: (val) async {
@@ -607,22 +542,12 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
             await _savePref((p) => p.setString(kPrefTimeZone, val));
           },
         );
-      case 'account':
-        return _buildAccountPane();
       case 'content':
         return _buildContentSettingsPane();
       case 'player':
         return _buildPlayerSettingsPane();
       case 'audio':
         return _buildAudioSettingsPane();
-      case 'portal':
-        return _buildInfoActionPane(
-          icon: Icons.web,
-          title: 'ZIVO Portal & Pro Plans',
-          description: 'Manage your subscription, compare Free vs. ZIVO Pro, or register on your phone/computer:\n\n$kPortalUrl',
-          buttonLabel: 'Sign In / Activate Account',
-          onPressed: widget.onOpenLogin,
-        );
       case 'devices':
         return _buildDevicesPane();
       case 'diagnostic':
@@ -678,102 +603,130 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     }
   }
 
-  // ============================================================================
-  // IN-APP UPDATER PANE (Current Version/Size + Latest GitHub APK + Direct Install)
-  // ============================================================================
+  // Merged Account & Subscription Pane
+  Widget _buildAccountSubscriptionPane() {
+    final tierTitle = !widget.paywallEnabled
+        ? 'Open Beta (All Pro Features Unlocked)'
+        : (widget.isProAccount ? 'ZIVO Pro Active' : 'ZIVO Free');
+    final tierColor = (!widget.paywallEnabled || widget.isProAccount)
+        ? const Color(0xFF00E676)
+        : const Color(0xFFFFB300);
+
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Account & Subscription', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _statCard(
+                  label: 'CURRENT SUBSCRIPTION',
+                  value: tierTitle,
+                  subvalue: widget.paywallEnabled ? 'Managed via ZIVO Portal' : 'Paywall disabled for beta',
+                  accent: tierColor,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _statCard(
+                  label: 'SIGNED IN ACCOUNT',
+                  value: widget.userEmail.isEmpty ? 'Not Signed In' : widget.userEmail,
+                  subvalue: 'ZIVO v$_currentVersion (Build $_currentBuild)',
+                  accent: const Color(0xFF29B6F6),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFF172235),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.white10),
+            ),
+            child: const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('ZIVO PRO INCLUDES:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFFFB300), letterSpacing: 1)),
+                SizedBox(height: 6),
+                Text('• Split-Screen Live Preview (Zero Rebuffering)', style: TextStyle(fontSize: 13)),
+                Text('• Unlimited Custom M3U & Xtream Codes Playlists', style: TextStyle(fontSize: 13)),
+                Text('• Closed Captions (CC), Multi-Audio & Quality Selector', style: TextStyle(fontSize: 13)),
+                SizedBox(height: 10),
+                Text('Sign up or manage plan on phone/PC:', style: TextStyle(fontSize: 11, color: Colors.white54)),
+                SizedBox(height: 2),
+                Text(kPortalUrl, style: TextStyle(fontSize: 13, color: Color(0xFF29B6F6), fontWeight: FontWeight.bold)),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          _ApolloButton(
+            icon: Icons.workspace_premium,
+            label: widget.userEmail.isEmpty ? 'Sign In / Activate Pro' : 'Switch Account / Refresh Tier',
+            primary: true,
+            blockDown: true,
+            onTap: widget.onOpenLogin,
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildUpdatePane() {
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('App Update & Version', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 6),
-          const Text(
-            'Check your current ZIVO version, compare APK file sizes, and install updates directly without Downloader.',
-            style: TextStyle(fontSize: 14, color: Colors.white60),
-          ),
-          const SizedBox(height: 22),
-
-          // Version & File Size Cards
+          const Text('App Update & Version', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          const Text('Compare installed vs. latest APK size and update directly inside ZIVO.', style: TextStyle(fontSize: 13, color: Colors.white60)),
+          const SizedBox(height: 16),
           Row(
             children: [
-              Expanded(
-                child: _statCard(
-                  label: 'INSTALLED VERSION',
-                  value: 'v$_currentVersion (Build $_currentBuild)',
-                  subvalue: 'APK Size: $_currentApkSizeText',
-                  accent: const Color(0xFF29B6F6),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: _statCard(
-                  label: 'LATEST ON GITHUB',
-                  value: _latestTag ?? 'Not checked',
-                  subvalue: 'APK Size: ${_latestApkSizeText ?? "--"}',
-                  accent: _updateAvailable ? const Color(0xFF00E676) : Colors.white70,
-                ),
-              ),
+              Expanded(child: _statCard(label: 'INSTALLED VERSION', value: 'v$_currentVersion (Build $_currentBuild)', subvalue: 'APK Size: $_currentApkSizeText', accent: const Color(0xFF29B6F6))),
+              const SizedBox(width: 12),
+              Expanded(child: _statCard(label: 'LATEST ON GITHUB', value: _latestTag ?? 'Not checked', subvalue: 'APK Size: ${_latestApkSizeText ?? "--"}', accent: _updateAvailable ? const Color(0xFF00E676) : Colors.white70)),
             ],
           ),
-          const SizedBox(height: 18),
-
+          const SizedBox(height: 14),
           if (_updateStatusMsg != null)
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: _updateAvailable ? const Color(0x2200E676) : const Color(0xFF1A253A),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: _updateAvailable ? const Color(0xFF00E676) : Colors.white12,
-                ),
+                border: Border.all(color: _updateAvailable ? const Color(0xFF00E676) : Colors.white12),
               ),
-              child: Text(
-                _updateStatusMsg!,
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-              ),
+              child: Text(_updateStatusMsg!, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
             ),
-
           if (_downloadingUpdate) ...[
-            const SizedBox(height: 16),
-            LinearProgressIndicator(
-              value: _downloadProgress > 0 ? _downloadProgress : null,
-              minHeight: 10,
-              backgroundColor: Colors.white12,
-              color: const Color(0xFF29B6F6),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            const SizedBox(height: 8),
-            Text(_downloadProgressLabel, style: const TextStyle(fontSize: 13, color: Colors.white70)),
+            const SizedBox(height: 14),
+            LinearProgressIndicator(value: _downloadProgress > 0 ? _downloadProgress : null, minHeight: 8, backgroundColor: Colors.white12, color: const Color(0xFF29B6F6), borderRadius: BorderRadius.circular(6)),
+            const SizedBox(height: 6),
+            Text(_downloadProgressLabel, style: const TextStyle(fontSize: 12, color: Colors.white70)),
           ],
-
-          const SizedBox(height: 22),
+          const SizedBox(height: 18),
           Wrap(
             spacing: 12,
-            runSpacing: 12,
+            runSpacing: 10,
             children: [
-              _ApolloButton(
-                icon: Icons.refresh,
-                label: _checkingUpdate ? 'Checking...' : 'Check for Updates',
-                onTap: _checkingUpdate ? () {} : _checkForUpdates,
-              ),
+              _ApolloButton(icon: Icons.refresh, label: _checkingUpdate ? 'Checking...' : 'Check for Updates', onTap: _checkingUpdate ? () {} : _checkForUpdates),
               if (_latestApkUrl != null)
                 _ApolloButton(
                   icon: Icons.download,
-                  label: _updateAvailable
-                      ? 'Download & Install $_latestTag'
-                      : 'Reinstall Latest ($_latestTag)',
+                  label: _updateAvailable ? 'Download & Install $_latestTag' : 'Reinstall Latest ($_latestTag)',
                   primary: _updateAvailable,
                   onTap: _downloadingUpdate ? () {} : _downloadAndInstallUpdate,
                 ),
             ],
           ),
-          const SizedBox(height: 18),
-          const Text(
-            'Tip: The first time you update inside ZIVO, Android/Firestick will ask you to allow "Install unknown apps" for ZIVO once.',
-            style: TextStyle(fontSize: 12, color: Colors.white54),
-          ),
+          const SizedBox(height: 14),
+          const Text('First-time tip: Allow "Install unknown apps" for ZIVO when Android/Firestick prompts.', style: TextStyle(fontSize: 12, color: Colors.white54)),
         ],
       ),
     );
@@ -784,77 +737,52 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Content Settings', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 16),
-
-          const Text('Browse Layout', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
-          const SizedBox(height: 8),
+          const Text('Content Settings', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 12),
+          const Text('Browse Layout', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
+          const SizedBox(height: 6),
           Wrap(
             spacing: 10,
             children: [
-              _ApolloButton(
-                icon: Icons.view_sidebar,
-                label: 'Split List + Live Preview',
-                primary: _viewMode == 'list',
-                onTap: () async {
-                  setState(() => _viewMode = 'list');
-                  await widget.onViewModeChanged('list');
-                },
-              ),
-              _ApolloButton(
-                icon: Icons.grid_view,
-                label: 'Grid View',
-                primary: _viewMode == 'grid',
-                onTap: () async {
-                  setState(() => _viewMode = 'grid');
-                  await widget.onViewModeChanged('grid');
-                },
-              ),
+              _ApolloButton(icon: Icons.view_sidebar, label: 'Split List + Live Preview', compact: true, primary: _viewMode == 'list', onTap: () async { setState(() => _viewMode = 'list'); await widget.onViewModeChanged('list'); }),
+              _ApolloButton(icon: Icons.grid_view, label: 'Grid View', compact: true, primary: _viewMode == 'grid', onTap: () async { setState(() => _viewMode = 'grid'); await widget.onViewModeChanged('grid'); }),
             ],
           ),
-          const SizedBox(height: 20),
-
-          const Text('Live TV Categories (Show / Hide in Lineup)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
-          const SizedBox(height: 8),
-          ..._allLiveCategories.map((cat) {
+          const SizedBox(height: 14),
+          const Text('Live TV Categories (Show / Hide)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
+          const SizedBox(height: 6),
+          ...List.generate(_allLiveCategories.length, (i) {
+            final cat = _allLiveCategories[i];
             final isVisible = !_hiddenCategories.contains(cat);
             return Padding(
-              padding: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.only(bottom: 4),
               child: _ApolloFocusItem(
                 backgroundColor: const Color(0xFF1A253A),
                 onTap: () async {
                   setState(() {
-                    if (isVisible) {
-                      _hiddenCategories.add(cat);
-                    } else {
-                      _hiddenCategories.remove(cat);
-                    }
+                    if (isVisible) { _hiddenCategories.add(cat); } else { _hiddenCategories.remove(cat); }
                   });
                   await _savePref((p) => p.setStringList(kPrefHiddenCategories, _hiddenCategories.toList()));
                 },
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                   child: Row(
                     children: [
-                      Icon(
-                        isVisible ? Icons.check_box : Icons.check_box_outline_blank,
-                        color: isVisible ? const Color(0xFF29B6F6) : Colors.white54,
-                      ),
-                      const SizedBox(width: 12),
-                      Text(cat, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                      Icon(isVisible ? Icons.check_box : Icons.check_box_outline_blank, size: 18, color: isVisible ? const Color(0xFF29B6F6) : Colors.white54),
+                      const SizedBox(width: 10),
+                      Text(cat, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
                     ],
                   ),
                 ),
               ),
             );
           }),
-          const SizedBox(height: 16),
-
-          const Text('Default Home Page', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
+          const Text('Default Home Page', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
+          const SizedBox(height: 6),
           Wrap(
             spacing: 8,
-            runSpacing: 8,
+            runSpacing: 6,
             children: ['All', 'Favorites', 'Recent', 'Kids', 'Movies', 'Sports', 'News'].map((page) {
               return _ApolloButton(
                 label: page,
@@ -868,10 +796,12 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
             }).toList(),
           ),
           if (widget.hiddenChannelsCount > 0) ...[
-            const SizedBox(height: 20),
+            const SizedBox(height: 14),
             _ApolloButton(
               icon: Icons.restore,
+              compact: true,
               label: 'Restore Hidden Dead Channels (${widget.hiddenChannelsCount})',
+              blockDown: true,
               onTap: () async {
                 await widget.onRestoreHiddenChannels();
                 if (mounted) setState(() => _actionMessage = 'All hidden channels restored.');
@@ -879,8 +809,8 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
             ),
           ],
           if (_actionMessage != null) ...[
-            const SizedBox(height: 12),
-            Text(_actionMessage!, style: const TextStyle(color: Color(0xFF00E676), fontWeight: FontWeight.bold)),
+            const SizedBox(height: 10),
+            Text(_actionMessage!, style: const TextStyle(color: Color(0xFF00E676), fontWeight: FontWeight.bold, fontSize: 13)),
           ],
         ],
       ),
@@ -892,36 +822,18 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Player Settings', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 18),
-
-          const Text('Live TV Decoder Engine', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
-          const SizedBox(height: 8),
+          const Text('Player Settings', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 14),
+          const Text('Live TV Decoder Engine', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
+          const SizedBox(height: 6),
           Wrap(
             spacing: 10,
             children: [
-              _ApolloButton(
-                icon: Icons.memory,
-                label: 'Hardware (Fast)',
-                primary: _hwDecoding,
-                onTap: () async {
-                  setState(() => _hwDecoding = true);
-                  await widget.onDecoderChanged(true);
-                },
-              ),
-              _ApolloButton(
-                icon: Icons.build_circle,
-                label: 'Software (Color Fix)',
-                primary: !_hwDecoding,
-                onTap: () async {
-                  setState(() => _hwDecoding = false);
-                  await widget.onDecoderChanged(false);
-                },
-              ),
+              _ApolloButton(icon: Icons.memory, compact: true, label: 'Hardware (Fast)', primary: _hwDecoding, onTap: () async { setState(() => _hwDecoding = true); await widget.onDecoderChanged(true); }),
+              _ApolloButton(icon: Icons.build_circle, compact: true, label: 'Software (Color Fix)', primary: !_hwDecoding, onTap: () async { setState(() => _hwDecoding = false); await widget.onDecoderChanged(false); }),
             ],
           ),
-          const SizedBox(height: 18),
-
+          const SizedBox(height: 14),
           _ApolloFocusItem(
             backgroundColor: const Color(0xFF1A253A),
             onTap: () async {
@@ -929,50 +841,32 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
               await _savePref((p) => p.setBool(kPrefAutostartLive, _autostartLive));
             },
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               child: Row(
                 children: [
-                  const Expanded(child: Text('Autostart Last Live Channel', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
+                  const Expanded(child: Text('Autostart Last Live Channel', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
                   Switch(value: _autostartLive, activeThumbColor: const Color(0xFF29B6F6), onChanged: null),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 18),
-
-          const Text('Default Subtitles / Closed Captions', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
-          const SizedBox(height: 8),
+          const SizedBox(height: 14),
+          const Text('Default Subtitles / Closed Captions', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
+          const SizedBox(height: 6),
           Wrap(
             spacing: 8,
-            runSpacing: 8,
+            runSpacing: 6,
             children: ['None', 'Auto', 'English', 'Urdu', 'Arabic', 'Spanish'].map((sub) {
-              return _ApolloButton(
-                label: sub,
-                compact: true,
-                primary: _defaultSubtitles == sub,
-                onTap: () async {
-                  setState(() => _defaultSubtitles = sub);
-                  await _savePref((p) => p.setString(kPrefDefaultSub, sub));
-                },
-              );
+              return _ApolloButton(label: sub, compact: true, primary: _defaultSubtitles == sub, onTap: () async { setState(() => _defaultSubtitles = sub); await _savePref((p) => p.setString(kPrefDefaultSub, sub)); });
             }).toList(),
           ),
-          const SizedBox(height: 18),
-
-          Text('Subtitle Text Size: ${_subtitleSize.toInt()}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
-          const SizedBox(height: 8),
+          const SizedBox(height: 14),
+          Text('Subtitle Text Size: ${_subtitleSize.toInt()}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
+          const SizedBox(height: 6),
           Wrap(
             spacing: 8,
             children: [18.0, 22.0, 26.0, 30.0, 34.0].map((sz) {
-              return _ApolloButton(
-                label: '${sz.toInt()}',
-                compact: true,
-                primary: _subtitleSize == sz,
-                onTap: () async {
-                  setState(() => _subtitleSize = sz);
-                  await _savePref((p) => p.setDouble(kPrefSubSize, sz));
-                },
-              );
+              return _ApolloButton(label: '${sz.toInt()}', compact: true, primary: _subtitleSize == sz, blockDown: true, onTap: () async { setState(() => _subtitleSize = sz); await _savePref((p) => p.setDouble(kPrefSubSize, sz)); });
             }).toList(),
           ),
         ],
@@ -985,42 +879,35 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Audio Settings', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 16),
-          const Text('Default Audio Track', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
-          const SizedBox(height: 8),
+          const Text('Audio Settings', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 14),
+          const Text('Default Audio Track', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
+          const SizedBox(height: 6),
           Wrap(
             spacing: 8,
-            runSpacing: 8,
+            runSpacing: 6,
             children: ['Auto', 'English', 'Urdu', 'Arabic', 'Hindi', 'Spanish'].map((lang) {
-              return _ApolloButton(
-                label: lang,
-                compact: true,
-                primary: _defaultAudio == lang,
-                onTap: () async {
-                  setState(() => _defaultAudio = lang);
-                  await _savePref((p) => p.setString(kPrefDefaultAudio, lang));
-                },
-              );
+              return _ApolloButton(label: lang, compact: true, primary: _defaultAudio == lang, onTap: () async { setState(() => _defaultAudio = lang); await _savePref((p) => p.setString(kPrefDefaultAudio, lang)); });
             }).toList(),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 16),
           _ApolloFocusItem(
             backgroundColor: const Color(0xFF1A253A),
+            blockDown: true,
             onTap: () async {
               setState(() => _useAudioFilter = !_useAudioFilter);
               await _savePref((p) => p.setBool(kPrefUseAudioFilter, _useAudioFilter));
             },
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Row(
                 children: [
                   const Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Use Language Filter', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-                        SizedBox(height: 3),
+                        Text('Use Language Filter', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                        SizedBox(height: 2),
                         Text('Automatically prefer channels matching your default audio language.', style: TextStyle(fontSize: 12, color: Colors.white60)),
                       ],
                     ),
@@ -1035,50 +922,17 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     );
   }
 
-  Widget _buildAccountPane() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text('Account Information', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 18),
-        _statCard(
-          label: 'SIGNED IN AS',
-          value: widget.userEmail.isEmpty ? 'Guest (Open Beta)' : widget.userEmail,
-          subvalue: widget.paywallEnabled
-              ? (widget.isProAccount ? 'Tier: ZIVO Pro Active' : 'Tier: ZIVO Free')
-              : 'Tier: All Pro Features Unlocked (Beta)',
-          accent: const Color(0xFF29B6F6),
-        ),
-        const SizedBox(height: 20),
-        _ApolloButton(
-          icon: Icons.login,
-          label: widget.userEmail.isEmpty ? 'Sign In / Activate Account' : 'Switch Account',
-          primary: true,
-          onTap: widget.onOpenLogin,
-        ),
-      ],
-    );
-  }
-
   Widget _buildDevicesPane() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('My Devices', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        const Text('Devices authorized on your ZIVO profile.', style: TextStyle(color: Colors.white60)),
-        const SizedBox(height: 18),
-        _statCard(
-          label: 'CURRENT DEVICE (ACTIVE)',
-          value: Platform.isAndroid ? 'Android TV / Firestick' : Platform.operatingSystem.toUpperCase(),
-          subvalue: 'ZIVO v$_currentVersion (Build $_currentBuild)',
-          accent: const Color(0xFF00E676),
-        ),
-        const SizedBox(height: 14),
-        const Text(
-          'Multi-device tracking will automatically sync here once your ZIVO Docker Auth server is connected.',
-          style: TextStyle(fontSize: 13, color: Colors.white54),
-        ),
+        const Text('My Devices', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 6),
+        const Text('Devices authorized on your ZIVO profile.', style: TextStyle(color: Colors.white60, fontSize: 13)),
+        const SizedBox(height: 16),
+        _statCard(label: 'CURRENT DEVICE (ACTIVE)', value: Platform.isAndroid ? 'Android TV / Firestick' : Platform.operatingSystem.toUpperCase(), subvalue: 'ZIVO v$_currentVersion (Build $_currentBuild)', accent: const Color(0xFF00E676)),
+        const SizedBox(height: 12),
+        const Text('Multi-device tracking will automatically sync here once your ZIVO Docker Auth server is connected.', style: TextStyle(fontSize: 12, color: Colors.white54)),
       ],
     );
   }
@@ -1088,65 +942,33 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Diagnostic & Speed Test', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: _statCard(
-                  label: 'APP INFO',
-                  value: 'ZIVO v$_currentVersion',
-                  subvalue: 'Build #$_currentBuild • ${_hwDecoding ? "HW Decode" : "SW Decode"}',
-                  accent: const Color(0xFF29B6F6),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _statCard(
-                  label: 'LIBRARY STATS',
-                  value: '${widget.playlistsCount} Playlists',
-                  subvalue: '${widget.favoritesCount} Favorites • ${widget.hiddenChannelsCount} Hidden',
-                  accent: const Color(0xFFFFB300),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: _statCard(
-                  label: 'DOWNLOAD SPEED',
-                  value: _speedMbps,
-                  subvalue: 'Cloudflare Edge',
-                  accent: const Color(0xFF00E676),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _statCard(
-                  label: 'LATENCY (PING)',
-                  value: _pingMs,
-                  subvalue: 'Response Time',
-                  accent: const Color(0xFF29B6F6),
-                ),
-              ),
-            ],
-          ),
+          const Text('Diagnostic & Speed Test', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
           const SizedBox(height: 14),
-          Text(_speedStatus, style: const TextStyle(color: Colors.white70, fontSize: 14)),
-          const SizedBox(height: 18),
-          _ApolloButton(
-            icon: Icons.speed,
-            label: _runningSpeedTest ? 'Running Speed Test...' : 'Run Speed Test',
-            primary: true,
-            onTap: _runningSpeedTest ? () {} : _runSpeedTest,
+          Row(
+            children: [
+              Expanded(child: _statCard(label: 'APP INFO', value: 'ZIVO v$_currentVersion', subvalue: 'Build #$_currentBuild • ${_hwDecoding ? "HW Decode" : "SW Decode"}', accent: const Color(0xFF29B6F6))),
+              const SizedBox(width: 12),
+              Expanded(child: _statCard(label: 'LIBRARY STATS', value: '${widget.playlistsCount} Playlists', subvalue: '${widget.favoritesCount} Favorites • ${widget.hiddenChannelsCount} Hidden', accent: const Color(0xFFFFB300))),
+            ],
           ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(child: _statCard(label: 'DOWNLOAD SPEED', value: _speedMbps, subvalue: 'Cloudflare Edge', accent: const Color(0xFF00E676))),
+              const SizedBox(width: 12),
+              Expanded(child: _statCard(label: 'LATENCY (PING)', value: _pingMs, subvalue: 'Response Time', accent: const Color(0xFF29B6F6))),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(_speedStatus, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+          const SizedBox(height: 14),
+          _ApolloButton(icon: Icons.speed, label: _runningSpeedTest ? 'Running Speed Test...' : 'Run Speed Test', primary: true, blockDown: true, onTap: _runningSpeedTest ? () {} : _runSpeedTest),
         ],
       ),
     );
   }
 
+  // Compact Radio List (Boundary-locked at top & bottom)
   Widget _buildRadioPane({
     required String title,
     required List<String> options,
@@ -1156,28 +978,27 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 16),
+        Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 12),
         Expanded(
           child: ListView.separated(
             itemCount: options.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 6),
+            separatorBuilder: (_, __) => const SizedBox(height: 4),
             itemBuilder: (context, index) {
               final opt = options[index];
               final selected = opt == currentValue;
               return _ApolloFocusItem(
+                blockUp: index == 0,
+                blockDown: index == options.length - 1,
                 backgroundColor: selected ? const Color(0xFF1C3557) : const Color(0xFF172235),
                 onTap: () => onSelected(opt),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   child: Row(
                     children: [
-                      Icon(
-                        selected ? Icons.radio_button_checked : Icons.radio_button_off,
-                        color: selected ? const Color(0xFF29B6F6) : Colors.white54,
-                      ),
-                      const SizedBox(width: 12),
-                      Text(opt, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
+                      Icon(selected ? Icons.radio_button_checked : Icons.radio_button_off, size: 18, color: selected ? const Color(0xFF29B6F6) : Colors.white54),
+                      const SizedBox(width: 10),
+                      Text(opt, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
                     ],
                   ),
                 ),
@@ -1198,23 +1019,25 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 16),
+        Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 14),
         _ApolloFocusItem(
+          blockUp: true,
+          blockDown: true,
           backgroundColor: const Color(0xFF1A253A),
           onTap: () => onChanged(!value),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             child: Row(
               children: [
-                Expanded(child: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
+                Expanded(child: Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold))),
                 Switch(value: value, activeThumbColor: const Color(0xFF29B6F6), onChanged: null),
               ],
             ),
           ),
         ),
-        const SizedBox(height: 12),
-        Text(subtitle, style: const TextStyle(fontSize: 14, color: Colors.white60)),
+        const SizedBox(height: 10),
+        Text(subtitle, style: const TextStyle(fontSize: 13, color: Colors.white60)),
       ],
     );
   }
@@ -1229,26 +1052,20 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
   }) {
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460),
+        constraints: const BoxConstraints(maxWidth: 440),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 74, color: isDanger ? Colors.redAccent : const Color(0xFF29B6F6)),
-            const SizedBox(height: 16),
-            Text(title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 10),
-            Text(description, textAlign: TextAlign.center, style: const TextStyle(fontSize: 14, color: Colors.white70, height: 1.45)),
-            const SizedBox(height: 22),
-            _ApolloButton(
-              icon: icon,
-              label: buttonLabel,
-              primary: !isDanger,
-              danger: isDanger,
-              onTap: onPressed,
-            ),
+            Icon(icon, size: 64, color: isDanger ? Colors.redAccent : const Color(0xFF29B6F6)),
+            const SizedBox(height: 14),
+            Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Text(description, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13, color: Colors.white70, height: 1.45)),
+            const SizedBox(height: 18),
+            _ApolloButton(icon: icon, label: buttonLabel, primary: !isDanger, danger: isDanger, blockUp: true, blockDown: true, onTap: onPressed),
             if (_actionMessage != null) ...[
-              const SizedBox(height: 14),
-              Text(_actionMessage!, style: const TextStyle(color: Color(0xFF00E676), fontWeight: FontWeight.bold)),
+              const SizedBox(height: 12),
+              Text(_actionMessage!, style: const TextStyle(color: Color(0xFF00E676), fontWeight: FontWeight.bold, fontSize: 13)),
             ],
           ],
         ),
@@ -1256,26 +1073,17 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     );
   }
 
-  Widget _statCard({
-    required String label,
-    required String value,
-    required String subvalue,
-    required Color accent,
-  }) {
+  Widget _statCard({required String label, required String value, required String subvalue, required Color accent}) {
     return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF172235),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.white10),
-      ),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(color: const Color(0xFF172235), borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.white10)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white54, letterSpacing: 1)),
-          const SizedBox(height: 6),
-          Text(value, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: accent)),
-          const SizedBox(height: 4),
+          Text(label, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white54, letterSpacing: 1)),
+          const SizedBox(height: 5),
+          Text(value, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: accent)),
+          const SizedBox(height: 3),
           Text(subvalue, style: const TextStyle(fontSize: 12, color: Colors.white70)),
         ],
       ),
@@ -1288,16 +1096,18 @@ class _ApolloFocusItem extends StatefulWidget {
   final VoidCallback onTap;
   final VoidCallback? onFocus;
   final Color backgroundColor;
-  final bool isSelected;
   final bool autofocus;
+  final bool blockUp;
+  final bool blockDown;
 
   const _ApolloFocusItem({
     required this.child,
     required this.onTap,
     this.onFocus,
     this.backgroundColor = Colors.transparent,
-    this.isSelected = false,
     this.autofocus = false,
+    this.blockUp = false,
+    this.blockDown = false,
   });
 
   @override
@@ -1309,26 +1119,38 @@ class _ApolloFocusItemState extends State<_ApolloFocusItem> {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: widget.backgroundColor,
-      borderRadius: BorderRadius.circular(10),
-      child: InkWell(
-        autofocus: widget.autofocus,
-        borderRadius: BorderRadius.circular(10),
-        onFocusChange: (f) {
-          setState(() => _focused = f);
-          if (f && widget.onFocus != null) widget.onFocus!();
-        },
-        onTap: widget.onTap,
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: _focused ? const Color(0xFF4FC3F7) : Colors.transparent,
-              width: 2.5,
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent || event is KeyRepeatEvent) {
+          if (widget.blockDown && event.logicalKey == LogicalKeyboardKey.arrowDown) {
+            return KeyEventResult.handled;
+          }
+          if (widget.blockUp && event.logicalKey == LogicalKeyboardKey.arrowUp) {
+            return KeyEventResult.handled;
+          }
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Material(
+        color: widget.backgroundColor,
+        borderRadius: BorderRadius.circular(9),
+        child: InkWell(
+          autofocus: widget.autofocus,
+          borderRadius: BorderRadius.circular(9),
+          onFocusChange: (f) {
+            setState(() => _focused = f);
+            if (f && widget.onFocus != null) widget.onFocus!();
+          },
+          onTap: widget.onTap,
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: _focused ? const Color(0xFF4FC3F7) : Colors.transparent, width: 2.5),
             ),
+            child: widget.child,
           ),
-          child: widget.child,
         ),
       ),
     );
@@ -1342,6 +1164,8 @@ class _ApolloButton extends StatefulWidget {
   final bool primary;
   final bool danger;
   final bool compact;
+  final bool blockUp;
+  final bool blockDown;
 
   const _ApolloButton({
     this.icon,
@@ -1350,6 +1174,8 @@ class _ApolloButton extends StatefulWidget {
     this.primary = false,
     this.danger = false,
     this.compact = false,
+    this.blockUp = false,
+    this.blockDown = false,
   });
 
   @override
@@ -1367,31 +1193,39 @@ class _ApolloButtonState extends State<_ApolloButton> {
             ? const Color(0xFF0091EA)
             : const Color(0xFF1F2E47);
 
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(10),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onFocusChange: (f) => setState(() => _focused = f),
-        onTap: widget.onTap,
-        child: Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: widget.compact ? 14 : 18,
-            vertical: widget.compact ? 8 : 12,
-          ),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: _focused ? Colors.white : Colors.transparent, width: 2.5),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (widget.icon != null) ...[
-                Icon(widget.icon, size: 18, color: Colors.white),
-                const SizedBox(width: 8),
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent || event is KeyRepeatEvent) {
+          if (widget.blockDown && event.logicalKey == LogicalKeyboardKey.arrowDown) return KeyEventResult.handled;
+          if (widget.blockUp && event.logicalKey == LogicalKeyboardKey.arrowUp) return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Material(
+        color: bg,
+        borderRadius: BorderRadius.circular(9),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(9),
+          onFocusChange: (f) => setState(() => _focused = f),
+          onTap: widget.onTap,
+          child: Container(
+            padding: EdgeInsets.symmetric(horizontal: widget.compact ? 12 : 16, vertical: widget.compact ? 7 : 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: _focused ? Colors.white : Colors.transparent, width: 2.5),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.icon != null) ...[
+                  Icon(widget.icon, size: 17, color: Colors.white),
+                  const SizedBox(width: 7),
+                ],
+                Text(widget.label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.white)),
               ],
-              Text(widget.label, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
-            ],
+            ),
           ),
         ),
       ),
