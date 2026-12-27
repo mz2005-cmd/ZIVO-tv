@@ -2,8 +2,8 @@ name: Daily IPTV Dead-Channel Scanner
 
 on:
   schedule:
-    - cron: '0 4 * * *' # Runs automatically every day at 4:00 AM UTC
-  workflow_dispatch:    # Lets you click "Run workflow" manually anytime
+    - cron: '0 4 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -20,13 +20,13 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 3. Scan streams and build clean M3U
+      - name: 3. Scan streams and build clean M3U playlists
         run: python scripts/check_streams.py
 
-      - name: 4. Commit updated clean playlist (without triggering APK rebuild)
+      - name: 4. Commit updated clean playlists (without triggering APK rebuild)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add playlists/zivo_clean.m3u
-          git diff --staged --quiet || git commit -m "Update verified IPTV playlist [skip ci]"
+          git add playlists/*.m3u
+          git diff --staged --quiet || git commit -m "Update verified IPTV playlists [skip ci]"
           git push
