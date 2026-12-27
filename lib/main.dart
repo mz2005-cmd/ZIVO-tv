@@ -8,6 +8,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'settings_screen.dart';
+import 'vod_screen.dart';
 
 // ============================================================================
 // MONETIZATION, AUTH & AUTO-CLEANED PLAYLIST BASE URL
@@ -1674,7 +1675,21 @@ class _HomeScreenState extends State<HomeScreen> {
                                 children: [
                                   if (kEnablePaywall && !_isProAccount)
                                     _buildSidebarItem(icon: Icons.workspace_premium, label: 'Upgrade to Pro', iconColor: const Color(0xFFFFB300), blockUp: true, onTap: _openUpgradeDialog),
-                                  _buildSidebarItem(icon: Icons.search, label: _searchQuery.isEmpty ? 'Search' : 'Search: $_searchQuery', iconColor: _searchQuery.isEmpty ? Colors.white70 : const Color(0xFFE50914), blockUp: !(kEnablePaywall && !_isProAccount), onTap: _openSearchDialog),
+                                  _buildSidebarItem(
+                                    icon: Icons.movie_filter,
+                                    label: 'Movies & Series (VOD)',
+                                    iconColor: const Color(0xFFFF7A00),
+                                    blockUp: !(kEnablePaywall && !_isProAccount),
+                                    onTap: () {
+                                      Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (_) => ZivoVodScreen(useHardwareDecoding: _useHardwareDecoding),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                  _buildSidebarItem(icon: Icons.search, label: _searchQuery.isEmpty ? 'Search' : 'Search: $_searchQuery', iconColor: _searchQuery.isEmpty ? Colors.white70 : const Color(0xFFE50914), onTap: _openSearchDialog),
                                   _buildSidebarItem(icon: Icons.playlist_play, label: _activePlaylist.name, iconColor: const Color(0xFFE50914), onTap: _openPlaylistManagerDialog),
                                   _buildSidebarItem(icon: _viewMode == 'list' ? Icons.grid_view : Icons.view_sidebar, label: _viewMode == 'list' ? 'Switch to Grid' : 'Switch to Split List', iconColor: Colors.white70, onTap: () => _setViewMode(_viewMode == 'list' ? 'grid' : 'list')),
                                   _buildSidebarItem(icon: Icons.settings, label: 'Profile & Settings', iconColor: const Color(0xFF29B6F6), onTap: _openApolloSettingsScreen),
