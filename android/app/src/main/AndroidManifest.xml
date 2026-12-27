@@ -1,9 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Required to download playlists and play online video streams -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Makes the app compatible with both phones AND Firestick/Android TV -->
     <uses-feature
         android:name="android.software.leanback"
         android:required="false" />
@@ -12,10 +10,10 @@
         android:required="false" />
 
     <application
-        android:label="StreamBox TV"
+        android:label="ZIVO"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:banner="@mipmap/ic_launcher"
+        android:banner="@drawable/tv_banner"
         android:usesCleartextTraffic="true">
 
         <activity
@@ -32,13 +30,11 @@
                 android:name="io.flutter.embedding.android.NormalTheme"
                 android:resource="@style/NormalTheme" />
 
-            <!-- Standard Android Phone/Tablet Launcher -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Amazon Firestick & Android TV Launcher -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
@@ -48,7 +44,7 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
-        <!-- Fixes green hue and video rendering bugs on NVIDIA Shield TV -->
+
         <meta-data
             android:name="io.flutter.embedding.android.EnableImpeller"
             android:value="false" />
