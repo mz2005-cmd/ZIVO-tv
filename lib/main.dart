@@ -10,15 +10,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'settings_screen.dart';
 
 // ============================================================================
-// MONETIZATION, AUTH & VERIFIED PLAYLIST URLS
+// MONETIZATION, AUTH & AUTO-CLEANED PLAYLIST BASE URL
 // ============================================================================
 const bool kEnablePaywall = false;
 const int kFreeFavoriteLimit = 5;
 const String kUpgradeWebUrl = 'https://mz2005-cmd.github.io/ZIVO-tv/upgrade.html';
-const String kVerifiedPlaylistUrl = 'https://mz2005-cmd.github.io/ZIVO-tv/playlists/zivo_clean.m3u';
+const String kCleanPlaylistBase = 'https://mz2005-cmd.github.io/ZIVO-tv/playlists';
 const String kAuthApiUrl = 'https://auth.yourdomain.com';
 
-// Local storage keys
 const String kFavoritesPrefsKey = 'zivo_favorite_urls';
 const String kHistoryPrefsKey = 'zivo_history_urls';
 const String kHiddenPrefsKey = 'zivo_hidden_urls';
@@ -90,19 +89,19 @@ class PlaylistSource {
       );
 }
 
+// All presets point directly to their daily auto-cleaned M3U files
 const List<PlaylistSource> kPresetPlaylists = [
-  PlaylistSource(id: 'preset_verified', name: 'ZIVO Verified (Cleaned)', url: kVerifiedPlaylistUrl, isPreset: true),
-  PlaylistSource(id: 'preset_global', name: 'Global (All)', url: 'https://iptv-org.github.io/iptv/index.m3u', isPreset: true),
-  PlaylistSource(id: 'preset_english', name: 'English only', url: 'https://iptv-org.github.io/iptv/languages/eng.m3u', isPreset: true),
-  PlaylistSource(id: 'preset_urdu', name: 'Urdu only', url: 'https://iptv-org.github.io/iptv/languages/urd.m3u', isPreset: true),
-  PlaylistSource(id: 'preset_arabic', name: 'Arabic only', url: 'https://iptv-org.github.io/iptv/languages/ara.m3u', isPreset: true),
-  PlaylistSource(id: 'preset_us', name: 'United States', url: 'https://iptv-org.github.io/iptv/countries/us.m3u', isPreset: true),
-  PlaylistSource(id: 'preset_uk', name: 'United Kingdom', url: 'https://iptv-org.github.io/iptv/countries/uk.m3u', isPreset: true),
-  PlaylistSource(id: 'preset_in', name: 'India', url: 'https://iptv-org.github.io/iptv/countries/in.m3u', isPreset: true),
-  PlaylistSource(id: 'preset_pk', name: 'Pakistan', url: 'https://iptv-org.github.io/iptv/countries/pk.m3u', isPreset: true),
-  PlaylistSource(id: 'preset_sa', name: 'Saudi Arabia', url: 'https://iptv-org.github.io/iptv/countries/sa.m3u', isPreset: true),
-  PlaylistSource(id: 'preset_eg', name: 'Egypt', url: 'https://iptv-org.github.io/iptv/countries/eg.m3u', isPreset: true),
-  PlaylistSource(id: 'preset_tr', name: 'Turkey', url: 'https://iptv-org.github.io/iptv/countries/tr.m3u', isPreset: true),
+  PlaylistSource(id: 'preset_global', name: 'Global (All)', url: '$kCleanPlaylistBase/global.m3u', isPreset: true),
+  PlaylistSource(id: 'preset_english', name: 'English only', url: '$kCleanPlaylistBase/eng.m3u', isPreset: true),
+  PlaylistSource(id: 'preset_urdu', name: 'Urdu only', url: '$kCleanPlaylistBase/urd.m3u', isPreset: true),
+  PlaylistSource(id: 'preset_arabic', name: 'Arabic only', url: '$kCleanPlaylistBase/ara.m3u', isPreset: true),
+  PlaylistSource(id: 'preset_us', name: 'United States', url: '$kCleanPlaylistBase/us.m3u', isPreset: true),
+  PlaylistSource(id: 'preset_uk', name: 'United Kingdom', url: '$kCleanPlaylistBase/uk.m3u', isPreset: true),
+  PlaylistSource(id: 'preset_in', name: 'India', url: '$kCleanPlaylistBase/in.m3u', isPreset: true),
+  PlaylistSource(id: 'preset_pk', name: 'Pakistan', url: '$kCleanPlaylistBase/pk.m3u', isPreset: true),
+  PlaylistSource(id: 'preset_sa', name: 'Saudi Arabia', url: '$kCleanPlaylistBase/sa.m3u', isPreset: true),
+  PlaylistSource(id: 'preset_eg', name: 'Egypt', url: '$kCleanPlaylistBase/eg.m3u', isPreset: true),
+  PlaylistSource(id: 'preset_tr', name: 'Turkey', url: '$kCleanPlaylistBase/tr.m3u', isPreset: true),
 ];
 
 class TvChannel {
@@ -247,10 +246,11 @@ class _HomeScreenState extends State<HomeScreen> {
   late VideoController _videoController;
   final List<StreamSubscription<dynamic>> _playerSubs = [];
 
-  // Scroll & Focus Preservation
+  // Scroll & Focus Preservation + Explicit Fullscreen Top Bar Nodes
   final ScrollController _browseScrollController = ScrollController();
   final FocusNode _activeChannelFocusNode = FocusNode();
-  final FocusNode _fsBrowseBtnFocusNode = FocusNode();
+  // [0: Browse, 1: Prev, 2: Next, 3: Favorite, 4: CC & Tools, 5: Hide]
+  final List<FocusNode> _fsTopNodes = List.generate(6, (_) => FocusNode());
   double _savedBrowseOffset = 0.0;
   Timer? _fsAutoHideTimer;
 
@@ -273,13 +273,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // App Data & UI State
   List<PlaylistSource> _customPlaylists = [];
-  PlaylistSource _activePlaylist = kPresetPlaylists[0]; // Defaults to ZIVO Verified (Cleaned)
+  PlaylistSource _activePlaylist = kPresetPlaylists[0];
   List<TvChannel> _allChannels = [];
   Set<String> _favoriteUrls = {};
   List<String> _historyUrls = [];
   Set<String> _hiddenUrls = {};
 
-  // Settings-driven preferences
   Set<String> _hiddenCategories = {};
   double _subtitleFontSize = 24.0;
   bool _enableAnimations = true;
@@ -291,7 +290,6 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isLoading = true;
   String? _errorMessage;
 
-  // Free vs Pro state
   bool _isProAccount = false;
   String _userEmail = '';
 
@@ -347,7 +345,9 @@ class _HomeScreenState extends State<HomeScreen> {
     _fsAutoHideTimer?.cancel();
     _browseScrollController.dispose();
     _activeChannelFocusNode.dispose();
-    _fsBrowseBtnFocusNode.dispose();
+    for (final node in _fsTopNodes) {
+      node.dispose();
+    }
     for (final sub in _playerSubs) {
       sub.cancel();
     }
@@ -556,7 +556,7 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _errorMessage = 'Could not load "${_activePlaylist.name}". Check your internet connection or try another playlist.';
+        _errorMessage = 'Could not load "${_activePlaylist.name}". Run the Daily Scanner in GitHub Actions or check your internet.';
         _isLoading = false;
       });
     }
@@ -622,7 +622,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     _resetFsAutoHideTimer();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_fsBrowseBtnFocusNode.canRequestFocus) _fsBrowseBtnFocusNode.requestFocus();
+      if (_fsTopNodes[0].canRequestFocus) _fsTopNodes[0].requestFocus();
     });
   }
 
@@ -648,7 +648,7 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() => _showFsTopBar = true);
       if (focusBarIfHidden) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_fsBrowseBtnFocusNode.canRequestFocus) _fsBrowseBtnFocusNode.requestFocus();
+          if (_fsTopNodes[0].canRequestFocus) _fsTopNodes[0].requestFocus();
         });
       }
     }
@@ -1124,6 +1124,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           children: [
                             Expanded(
                               child: TvFocusableCard(
+                                blockDown: index == playlists.length - 1,
                                 backgroundColor: isActive ? const Color(0xFFE50914) : const Color(0xFF26262E),
                                 borderRadius: 10,
                                 onTap: () { Navigator.pop(dialogContext); _selectPlaylist(pl); },
@@ -1131,7 +1132,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                                   child: Row(
                                     children: [
-                                      Icon(isActive ? Icons.check_circle : (pl.id == 'preset_verified' ? Icons.verified : Icons.public), size: 18, color: Colors.white),
+                                      Icon(isActive ? Icons.check_circle : Icons.verified, size: 18, color: Colors.white),
                                       const SizedBox(width: 10),
                                       Expanded(child: Text(pl.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
                                     ],
@@ -1293,11 +1294,21 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildSidebarItem({required IconData icon, required String label, required VoidCallback onTap, bool isSelected = false, Color iconColor = Colors.white}) {
+  Widget _buildSidebarItem({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool isSelected = false,
+    Color iconColor = Colors.white,
+    bool blockUp = false,
+    bool blockDown = false,
+  }) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: TvFocusableCard(
         enableScale: _enableAnimations,
+        blockUp: blockUp,
+        blockDown: blockDown,
         backgroundColor: isSelected ? const Color(0xFFE50914) : Colors.transparent,
         borderRadius: 10,
         onTap: onTap,
@@ -1363,6 +1374,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  // Fullscreen Player with Explicit Left/Right Top Bar Traversal (fixes stopping at Next)
   Widget _buildFullScreenPlayer() {
     final ch = _playingChannel!;
     final isFav = _favoriteUrls.contains(ch.url);
@@ -1375,11 +1387,36 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Focus(
         autofocus: !_showFsTopBar,
         onKeyEvent: (node, event) {
-          if (event is KeyDownEvent) {
+          if (event is KeyDownEvent || event is KeyRepeatEvent) {
             final key = event.logicalKey;
-            if (key != LogicalKeyboardKey.escape && key != LogicalKeyboardKey.goBack) {
-              _resetFsAutoHideTimer(focusBarIfHidden: true);
+            if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
+              return KeyEventResult.ignored;
             }
+            if (!_showFsTopBar) {
+              _resetFsAutoHideTimer(focusBarIfHidden: true);
+              return KeyEventResult.handled;
+            }
+            // Explicit Left/Right navigation across all 6 top bar buttons
+            final currentIdx = _fsTopNodes.indexWhere((n) => n.hasFocus);
+            if (key == LogicalKeyboardKey.arrowRight) {
+              _resetFsAutoHideTimer();
+              if (currentIdx >= 0 && currentIdx < _fsTopNodes.length - 1) {
+                _fsTopNodes[currentIdx + 1].requestFocus();
+              } else if (currentIdx == -1) {
+                _fsTopNodes[0].requestFocus();
+              }
+              return KeyEventResult.handled;
+            }
+            if (key == LogicalKeyboardKey.arrowLeft) {
+              _resetFsAutoHideTimer();
+              if (currentIdx > 0) {
+                _fsTopNodes[currentIdx - 1].requestFocus();
+              } else if (currentIdx == -1) {
+                _fsTopNodes[0].requestFocus();
+              }
+              return KeyEventResult.handled;
+            }
+            _resetFsAutoHideTimer();
           }
           return KeyEventResult.ignored;
         },
@@ -1401,7 +1438,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         children: [
                           TvFocusableCard(
                             enableScale: _enableAnimations,
-                            focusNode: _fsBrowseBtnFocusNode,
+                            focusNode: _fsTopNodes[0],
                             autofocus: true,
                             backgroundColor: const Color(0xB3000000),
                             borderRadius: 24,
@@ -1409,9 +1446,23 @@ class _HomeScreenState extends State<HomeScreen> {
                             child: const Padding(padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8), child: Row(children: [Icon(Icons.arrow_back, size: 18), SizedBox(width: 4), Text('Browse', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold))])),
                           ),
                           const SizedBox(width: 8),
-                          TvFocusableCard(enableScale: _enableAnimations, backgroundColor: const Color(0xB3000000), borderRadius: 24, onTap: () => _switchChannel(-1), child: const Padding(padding: EdgeInsets.all(8), child: Icon(Icons.skip_previous, size: 20))),
+                          TvFocusableCard(
+                            enableScale: _enableAnimations,
+                            focusNode: _fsTopNodes[1],
+                            backgroundColor: const Color(0xB3000000),
+                            borderRadius: 24,
+                            onTap: () => _switchChannel(-1),
+                            child: const Padding(padding: EdgeInsets.all(8), child: Icon(Icons.skip_previous, size: 20)),
+                          ),
                           const SizedBox(width: 6),
-                          TvFocusableCard(enableScale: _enableAnimations, backgroundColor: const Color(0xB3000000), borderRadius: 24, onTap: () => _switchChannel(1), child: const Padding(padding: EdgeInsets.all(8), child: Icon(Icons.skip_next, size: 20))),
+                          TvFocusableCard(
+                            enableScale: _enableAnimations,
+                            focusNode: _fsTopNodes[2],
+                            backgroundColor: const Color(0xB3000000),
+                            borderRadius: 24,
+                            onTap: () => _switchChannel(1),
+                            child: const Padding(padding: EdgeInsets.all(8), child: Icon(Icons.skip_next, size: 20)),
+                          ),
                           const SizedBox(width: 10),
                           Expanded(
                             child: Container(
@@ -1427,11 +1478,32 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           ),
                           const SizedBox(width: 8),
-                          TvFocusableCard(enableScale: _enableAnimations, backgroundColor: const Color(0xB3000000), borderRadius: 24, onTap: () { _resetFsAutoHideTimer(); _toggleFavorite(ch); }, child: Padding(padding: const EdgeInsets.all(9), child: Icon(isFav ? Icons.star : Icons.star_border, size: 20, color: const Color(0xFFFFB300)))),
+                          TvFocusableCard(
+                            enableScale: _enableAnimations,
+                            focusNode: _fsTopNodes[3],
+                            backgroundColor: const Color(0xB3000000),
+                            borderRadius: 24,
+                            onTap: () { _resetFsAutoHideTimer(); _toggleFavorite(ch); },
+                            child: Padding(padding: const EdgeInsets.all(9), child: Icon(isFav ? Icons.star : Icons.star_border, size: 20, color: const Color(0xFFFFB300))),
+                          ),
                           const SizedBox(width: 8),
-                          TvFocusableCard(enableScale: _enableAnimations, backgroundColor: const Color(0xB3000000), borderRadius: 24, onTap: _openStreamToolsMenu, child: const Padding(padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8), child: Row(children: [Icon(Icons.tune, size: 18), SizedBox(width: 6), Text('CC & Tools', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold))]))),
+                          TvFocusableCard(
+                            enableScale: _enableAnimations,
+                            focusNode: _fsTopNodes[4],
+                            backgroundColor: const Color(0xB3000000),
+                            borderRadius: 24,
+                            onTap: _openStreamToolsMenu,
+                            child: const Padding(padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8), child: Row(children: [Icon(Icons.tune, size: 18), SizedBox(width: 6), Text('CC & Tools', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold))])),
+                          ),
                           const SizedBox(width: 8),
-                          TvFocusableCard(enableScale: _enableAnimations, backgroundColor: const Color(0xB3000000), borderRadius: 24, onTap: () { _fsAutoHideTimer?.cancel(); setState(() => _showFsTopBar = false); }, child: const Padding(padding: EdgeInsets.all(9), child: Icon(Icons.visibility_off, size: 18, color: Colors.white70))),
+                          TvFocusableCard(
+                            enableScale: _enableAnimations,
+                            focusNode: _fsTopNodes[5],
+                            backgroundColor: const Color(0xB3000000),
+                            borderRadius: 24,
+                            onTap: () { _fsAutoHideTimer?.cancel(); setState(() => _showFsTopBar = false); },
+                            child: const Padding(padding: EdgeInsets.all(9), child: Icon(Icons.visibility_off, size: 18, color: Colors.white70)),
+                          ),
                         ],
                       ),
                     ),
@@ -1468,6 +1540,8 @@ class _HomeScreenState extends State<HomeScreen> {
       padding: const EdgeInsets.only(bottom: 6),
       child: TvFocusableCard(
         enableScale: _enableAnimations,
+        blockUp: index == 0,
+        blockDown: index == orderedList.length - 1,
         focusNode: isPlaying ? _activeChannelFocusNode : null,
         autofocus: _playingChannel == null && index == 0,
         backgroundColor: isPlaying ? const Color(0xFF2F181B) : const Color(0xFF1B1B22),
@@ -1515,6 +1589,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return TvFocusableCard(
       enableScale: _enableAnimations,
+      blockDown: index == orderedList.length - 1,
       focusNode: isPlaying ? _activeChannelFocusNode : null,
       autofocus: _playingChannel == null && index == 0,
       backgroundColor: isPlaying ? const Color(0xFF2F181B) : const Color(0xFF1B1B22),
@@ -1560,7 +1635,7 @@ class _HomeScreenState extends State<HomeScreen> {
               body: SafeArea(
                 child: Row(
                   children: [
-                    // Auto-Hiding Left Sidebar
+                    // Auto-Hiding Left Sidebar (Boundary-locked at top & bottom)
                     Focus(
                       canRequestFocus: false,
                       skipTraversal: true,
@@ -1598,18 +1673,20 @@ class _HomeScreenState extends State<HomeScreen> {
                               child: ListView(
                                 children: [
                                   if (kEnablePaywall && !_isProAccount)
-                                    _buildSidebarItem(icon: Icons.workspace_premium, label: 'Upgrade to Pro', iconColor: const Color(0xFFFFB300), onTap: _openUpgradeDialog),
-                                  _buildSidebarItem(icon: Icons.search, label: _searchQuery.isEmpty ? 'Search' : 'Search: $_searchQuery', iconColor: _searchQuery.isEmpty ? Colors.white70 : const Color(0xFFE50914), onTap: _openSearchDialog),
+                                    _buildSidebarItem(icon: Icons.workspace_premium, label: 'Upgrade to Pro', iconColor: const Color(0xFFFFB300), blockUp: true, onTap: _openUpgradeDialog),
+                                  _buildSidebarItem(icon: Icons.search, label: _searchQuery.isEmpty ? 'Search' : 'Search: $_searchQuery', iconColor: _searchQuery.isEmpty ? Colors.white70 : const Color(0xFFE50914), blockUp: !(kEnablePaywall && !_isProAccount), onTap: _openSearchDialog),
                                   _buildSidebarItem(icon: Icons.playlist_play, label: _activePlaylist.name, iconColor: const Color(0xFFE50914), onTap: _openPlaylistManagerDialog),
                                   _buildSidebarItem(icon: _viewMode == 'list' ? Icons.grid_view : Icons.view_sidebar, label: _viewMode == 'list' ? 'Switch to Grid' : 'Switch to Split List', iconColor: Colors.white70, onTap: () => _setViewMode(_viewMode == 'list' ? 'grid' : 'list')),
                                   _buildSidebarItem(icon: Icons.settings, label: 'Profile & Settings', iconColor: const Color(0xFF29B6F6), onTap: _openApolloSettingsScreen),
                                   const Divider(color: Colors.white12, height: 16, indent: 12, endIndent: 12),
-                                  ...visibleSidebarCategories.map(
-                                    (cat) => _buildSidebarItem(
+                                  ...List.generate(visibleSidebarCategories.length, (i) {
+                                    final cat = visibleSidebarCategories[i];
+                                    return _buildSidebarItem(
                                       icon: cat.icon,
                                       label: cat.title,
                                       iconColor: cat.color,
                                       isSelected: _selectedCategory == cat.id,
+                                      blockDown: i == visibleSidebarCategories.length - 1,
                                       onTap: () {
                                         setState(() {
                                           _selectedCategory = cat.id;
@@ -1617,8 +1694,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                         });
                                         if (_browseScrollController.hasClients) _browseScrollController.jumpTo(0);
                                       },
-                                    ),
-                                  ),
+                                    );
+                                  }),
                                 ],
                               ),
                             ),
@@ -1856,6 +1933,8 @@ class TvFocusableCard extends StatefulWidget {
   final bool autofocus;
   final FocusNode? focusNode;
   final bool enableScale;
+  final bool blockUp;
+  final bool blockDown;
 
   const TvFocusableCard({
     super.key,
@@ -1867,6 +1946,8 @@ class TvFocusableCard extends StatefulWidget {
     this.autofocus = false,
     this.focusNode,
     this.enableScale = true,
+    this.blockUp = false,
+    this.blockDown = false,
   });
 
   @override
@@ -1878,26 +1959,41 @@ class _TvFocusableCardState extends State<TvFocusableCard> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedScale(
-      scale: (_isFocused && widget.enableScale) ? 1.04 : 1.0,
-      duration: Duration(milliseconds: widget.enableScale ? 110 : 0),
-      child: Material(
-        color: widget.backgroundColor,
-        borderRadius: BorderRadius.circular(widget.borderRadius),
-        elevation: _isFocused ? 10 : 0,
-        child: InkWell(
-          focusNode: widget.focusNode,
-          autofocus: widget.autofocus,
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent || event is KeyRepeatEvent) {
+          if (widget.blockDown && event.logicalKey == LogicalKeyboardKey.arrowDown) {
+            return KeyEventResult.handled;
+          }
+          if (widget.blockUp && event.logicalKey == LogicalKeyboardKey.arrowUp) {
+            return KeyEventResult.handled;
+          }
+        }
+        return KeyEventResult.ignored;
+      },
+      child: AnimatedScale(
+        scale: (_isFocused && widget.enableScale) ? 1.04 : 1.0,
+        duration: Duration(milliseconds: widget.enableScale ? 110 : 0),
+        child: Material(
+          color: widget.backgroundColor,
           borderRadius: BorderRadius.circular(widget.borderRadius),
-          onFocusChange: (focused) => setState(() => _isFocused = focused),
-          onTap: widget.onTap,
-          onLongPress: widget.onLongPress,
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(widget.borderRadius),
-              border: Border.all(color: _isFocused ? Colors.white : Colors.transparent, width: 3),
+          elevation: _isFocused ? 10 : 0,
+          child: InkWell(
+            focusNode: widget.focusNode,
+            autofocus: widget.autofocus,
+            borderRadius: BorderRadius.circular(widget.borderRadius),
+            onFocusChange: (focused) => setState(() => _isFocused = focused),
+            onTap: widget.onTap,
+            onLongPress: widget.onLongPress,
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(widget.borderRadius),
+                border: Border.all(color: _isFocused ? Colors.white : Colors.transparent, width: 3),
+              ),
+              child: widget.child,
             ),
-            child: widget.child,
           ),
         ),
       ),
