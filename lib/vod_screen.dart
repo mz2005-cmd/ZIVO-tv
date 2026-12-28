@@ -609,7 +609,7 @@ class _VodDetailsScreen extends StatefulWidget {
 class _VodDetailsScreenState extends State<_VodDetailsScreen> {
   bool _resolving = false;
   String? _statusMsg;
-  List> _episodes = [];
+  List _episodes = [];
 
   @override
   void initState() {
@@ -631,7 +631,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final epsMap = data['episodes'] as Map<String, dynamic>? ?? {};
-        final parsed = >[];
+        final parsed = [];
         epsMap.forEach((season, epList) {
           for (final ep in (epList as List<dynamic>)) {
             final id = (ep['id'] ?? '').toString();
