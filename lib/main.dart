@@ -11,6 +11,9 @@ import 'package:url_launcher/url_launcher.dart';
 import 'settings_screen.dart';
 import 'vod_screen.dart';
 import 'multiview_screen.dart';
+import 'zivo_prefs.dart';
+import 'home_screen.dart';
+import 'search_screen.dart';
 
 const bool kEnablePaywall = false;
 const int kFreeFavoriteLimit = 5;
@@ -357,6 +360,17 @@ class _HomeScreenState extends State<HomeScreen> {
   bool get _hasActiveFilters =>
       _filterGroup != 'All' || _filterCountry != 'All' || _filterLanguage != 'All' || _filterResolution != 'All';
 
+  double _parseSubFontSize(SharedPreferences prefs) {
+    final raw = prefs.get(kPrefSubSize);
+    if (raw is double) return raw;
+    if (raw is int) return raw.toDouble();
+    if (raw is String) {
+      if (raw == 'Small') return 18.0;
+      if (raw == 'Large') return 32.0;
+    }
+    return 24.0;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -452,7 +466,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
     setState(() {
       _hiddenCategories = (prefs.getStringList(kPrefHiddenCategories) ?? []).toSet();
-      _subtitleFontSize = prefs.getDouble(kPrefSubSize) ?? 24.0;
+      _subtitleFontSize = _parseSubFontSize(prefs);
       _enableAnimations = prefs.getBool(kPrefAnimations) ?? true;
       _autoReconnect = prefs.getBool(kPrefAutoReconnect) ?? true;
       _streamFormat = prefs.getString(kPrefStreamFormat) ?? 'ts';
@@ -497,7 +511,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final savedViewMode = prefs.getString(kViewModePrefsKey) ?? 'list';
     final savedPro = prefs.getBool(kProStatusPrefsKey) ?? false;
     final savedEmail = prefs.getString(kUserEmailPrefsKey) ?? '';
-    final defaultHome = prefs.getString(kPrefDefaultHome) ?? 'All';
+    final defaultHome = prefs.getString(kPrefDefaultHome) ?? 'home';
 
     final rawCustom = prefs.getString(kCustomPlaylistsPrefsKey);
     List<PlaylistSource> loadedCustom = [];
@@ -528,9 +542,9 @@ class _HomeScreenState extends State<HomeScreen> {
       _viewMode = savedViewMode;
       _isProAccount = savedPro;
       _userEmail = savedEmail;
-      _selectedCategory = defaultHome;
+      _selectedCategory = kSidebarCategories.any((c) => c.id == defaultHome) ? defaultHome : 'All';
       _hiddenCategories = (prefs.getStringList(kPrefHiddenCategories) ?? []).toSet();
-      _subtitleFontSize = prefs.getDouble(kPrefSubSize) ?? 24.0;
+      _subtitleFontSize = _parseSubFontSize(prefs);
       _enableAnimations = prefs.getBool(kPrefAnimations) ?? true;
       _autoReconnect = prefs.getBool(kPrefAutoReconnect) ?? true;
       _streamFormat = prefs.getString(kPrefStreamFormat) ?? 'ts';
@@ -542,6 +556,12 @@ class _HomeScreenState extends State<HomeScreen> {
     });
 
     await _loadPlaylist();
+
+    if (mounted && defaultHome == 'home') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openHomeDashboard();
+      });
+    }
   }
 
   Future<void> _saveCustomPlaylists() async {
@@ -609,6 +629,12 @@ class _HomeScreenState extends State<HomeScreen> {
       if (_historyUrls.length > 15) _historyUrls = _historyUrls.sublist(0, 15);
     });
     await prefs.setStringList(kHistoryPrefsKey, _historyUrls);
+    await ZivoPrefs.recordChannelWatch(
+      name: channel.name,
+      url: channel.url,
+      logo: channel.logo,
+      group: channel.groupTitle,
+    );
   }
 
   Future<void> _hideChannel(TvChannel channel) async {
@@ -641,6 +667,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _clearSearchHistory() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(kHistoryPrefsKey);
+    await ZivoPrefs.clearSearchHistory();
     if (mounted) {
       setState(() {
         _searchQuery = '';
@@ -655,6 +682,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await prefs.remove(kHistoryPrefsKey);
     await prefs.remove(kHiddenPrefsKey);
     await prefs.remove(kCustomPlaylistsPrefsKey);
+    await ZivoPrefs.clearSearchHistory();
     if (mounted) {
       setState(() {
         _favoriteUrls.clear();
@@ -776,6 +804,111 @@ class _HomeScreenState extends State<HomeScreen> {
         _isLoading = false;
       });
     }
+  }
+
+  // ---------------- NEW HOME DASHBOARD & GLOBAL SEARCH ----------------
+
+  void _openMoviesPage() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ZivoVodScreen(
+          useHardwareDecoding: _useHardwareDecoding,
+          initialContentType: 'movie',
+          lockContentType: true,
+        ),
+      ),
+    );
+  }
+
+  void _openSeriesPage() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ZivoVodScreen(
+          useHardwareDecoding: _useHardwareDecoding,
+          initialContentType: 'series',
+          lockContentType: true,
+        ),
+      ),
+    );
+  }
+
+  void _playChannelDirectly(TvChannel ch) {
+    _playingContextList = [ch];
+    _playingIndex = 0;
+    _enterFullScreen();
+    _startChannelPlayback(ch);
+  }
+
+  void _openGlobalSearchScreen() {
+    final searchable = _allChannels
+        .where((c) => !_hiddenUrls.contains(c.url))
+        .map((c) => SearchableChannel(
+              name: c.name,
+              url: c.url,
+              group: c.groupTitle,
+              logo: c.logo,
+              playlistName: _activePlaylist.name,
+            ))
+        .toList();
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ZivoGlobalSearchScreen(
+          channels: searchable,
+          useHardwareDecoding: _useHardwareDecoding,
+          onPlayChannel: (sc) {
+            Navigator.pop(context);
+            final found = _allChannels.firstWhere(
+              (c) => c.url == sc.url,
+              orElse: () => TvChannel(
+                name: sc.name,
+                url: sc.url,
+                logo: sc.logo,
+                category: _mapGroupToCategory(sc.group),
+                groupTitle: sc.group,
+                countryCode: 'OTHER',
+                language: 'Other',
+                advertisedQuality: _inferResolution(sc.name),
+              ),
+            );
+            _playChannelDirectly(found);
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openHomeDashboard() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ZivoHomeScreen(
+          useHardwareDecoding: _useHardwareDecoding,
+          onPlayLiveChannel: (stat) {
+            Navigator.pop(context);
+            final ch = TvChannel(
+              name: stat.name,
+              url: stat.url,
+              logo: stat.logo,
+              category: _mapGroupToCategory(stat.group),
+              groupTitle: stat.group,
+              countryCode: 'OTHER',
+              language: 'Other',
+              advertisedQuality: _inferResolution(stat.name),
+            );
+            _playChannelDirectly(ch);
+          },
+          onOpenLiveTv: () => Navigator.pop(context),
+          onOpenMovies: _openMoviesPage,
+          onOpenSeries: _openSeriesPage,
+          onOpenSearch: _openGlobalSearchScreen,
+          onOpenSettings: _openApolloSettingsScreen,
+        ),
+      ),
+    );
   }
 
   Future<bool> _verifyParentalPin(String label) async {
@@ -1572,31 +1705,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openSearchDialog() {
-    final ctrl = TextEditingController(text: _searchQuery);
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1A1A20),
-        title: const Text('Search Channels & Groups'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          onSubmitted: (val) { setState(() => _searchQuery = val.trim()); Navigator.pop(ctx); },
-          decoration: const InputDecoration(hintText: 'Type channel or group name...', filled: true, fillColor: Color(0xFF282830)),
-        ),
-        actions: [
-          TextButton(onPressed: () { setState(() => _searchQuery = ''); Navigator.pop(ctx); }, child: const Text('Clear')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: _accentColor),
-            onPressed: () { setState(() => _searchQuery = ctrl.text.trim()); Navigator.pop(ctx); },
-            child: const Text('Search', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-  }
-
   void _openPlaylistManagerDialog() {
     showDialog<void>(
       context: context,
@@ -1832,7 +1940,6 @@ class _HomeScreenState extends State<HomeScreen> {
               return KeyEventResult.ignored;
             }
 
-            // When top bar is hidden: Up/Down zaps channels, Left opens Mini-Guide
             if (!_showFsTopBar) {
               if (key == LogicalKeyboardKey.arrowUp) {
                 _switchChannel(-1);
@@ -1885,7 +1992,6 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 Positioned.fill(child: _buildVideoSurface()),
 
-                // Transparent Slide-Out Mini-Guide Overlay
                 if (_showMiniGuide)
                   Positioned(
                     top: 0,
@@ -2169,7 +2275,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                 children: [
                                   if (kEnablePaywall && !_isProAccount)
                                     _buildSidebarItem(icon: Icons.workspace_premium, label: 'Upgrade to Pro', iconColor: const Color(0xFFFFB300), blockUp: true, onTap: _openUpgradeDialog),
-                                  _buildSidebarItem(icon: Icons.search, label: _searchQuery.isEmpty ? 'Search' : 'Search: $_searchQuery', iconColor: _searchQuery.isEmpty ? Colors.white70 : _accentColor, blockUp: !(kEnablePaywall && !_isProAccount), onTap: _openSearchDialog),
+                                  _buildSidebarItem(icon: Icons.home, label: 'Home Dashboard', iconColor: _accentColor, blockUp: !(kEnablePaywall && !_isProAccount), onTap: _openHomeDashboard),
+                                  _buildSidebarItem(icon: Icons.search, label: 'Global Search', iconColor: Colors.white70, onTap: _openGlobalSearchScreen),
                                   _buildSidebarItem(icon: Icons.playlist_play, label: _activePlaylist.name, iconColor: _accentColor, onTap: _openPlaylistManagerDialog),
                                   _buildSidebarItem(icon: _viewMode == 'list' ? Icons.grid_view : Icons.view_sidebar, label: _viewMode == 'list' ? 'Switch to Grid' : 'Switch to Split List', iconColor: Colors.white70, onTap: () => _setViewMode(_viewMode == 'list' ? 'grid' : 'list')),
                                   _buildSidebarItem(icon: Icons.settings, label: 'Profile & Settings', iconColor: const Color(0xFF29B6F6), onTap: _openApolloSettingsScreen),
@@ -2178,13 +2285,13 @@ class _HomeScreenState extends State<HomeScreen> {
                                     icon: Icons.movie_filter,
                                     label: 'Movies',
                                     iconColor: const Color(0xFFFF7A00),
-                                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ZivoVodScreen(useHardwareDecoding: _useHardwareDecoding, initialContentType: 'movie'))),
+                                    onTap: _openMoviesPage,
                                   ),
                                   _buildSidebarItem(
                                     icon: Icons.live_tv_rounded,
-                                    label: 'Series',
+                                    label: 'TV Shows & Series',
                                     iconColor: const Color(0xFFAB47BC),
-                                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ZivoVodScreen(useHardwareDecoding: _useHardwareDecoding, initialContentType: 'series'))),
+                                    onTap: _openSeriesPage,
                                   ),
                                   const Divider(color: Colors.white12, height: 16, indent: 12, endIndent: 12),
                                   if (_sidebarExpanded)
