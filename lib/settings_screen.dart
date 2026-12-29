@@ -24,6 +24,13 @@ const String kPrefSubSize = 'zivo_sub_size';
 const String kPrefDefaultAudio = 'zivo_default_audio';
 const String kPrefUseAudioFilter = 'zivo_use_audio_filter';
 
+// Shared keys across Live TV, Movies & Series
+const String kSharedCustomPlaylistsKey = 'zivo_custom_playlists';
+const String kSharedXtreamServerKey = 'zivo_xtream_vod_server';
+const String kSharedXtreamUserKey = 'zivo_xtream_vod_user';
+const String kSharedXtreamPassKey = 'zivo_xtream_vod_pass';
+const String kSharedXtreamNameKey = 'zivo_xtream_vod_name';
+
 class ZivoSettingsScreen extends StatefulWidget {
   final bool useHardwareDecoding;
   final String viewMode;
@@ -42,6 +49,7 @@ class ZivoSettingsScreen extends StatefulWidget {
   final Future<void> Function() onLogout;
   final VoidCallback onOpenLogin;
   final VoidCallback onSettingsChanged;
+  final Future<void> Function(String? selectPlaylistId) onPlaylistsUpdated;
 
   const ZivoSettingsScreen({
     super.key,
@@ -62,6 +70,7 @@ class ZivoSettingsScreen extends StatefulWidget {
     required this.onLogout,
     required this.onOpenLogin,
     required this.onSettingsChanged,
+    required this.onPlaylistsUpdated,
   });
 
   @override
@@ -69,7 +78,6 @@ class ZivoSettingsScreen extends StatefulWidget {
 }
 
 class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
-  // Opens at the top of the menu
   String _selectedMenu = 'account';
 
   // Persisted settings
@@ -86,6 +94,15 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
   double _subtitleSize = 24;
   String _defaultAudio = 'English';
   bool _useAudioFilter = false;
+
+  // Unified Xtream & Custom M3U state
+  String _xtName = 'My Xtream TV';
+  String _xtServer = '';
+  String _xtUser = '';
+  String _xtPass = '';
+  String _m3uName = '';
+  String _m3uUrl = '';
+  List _savedCustomPlaylists = [];
 
   // Updater state
   String _currentVersion = '2.0.0';
@@ -129,6 +146,14 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
   Future<void> _loadSettingsAndVersion() async {
     final prefs = await SharedPreferences.getInstance();
     final info = await PackageInfo.fromPlatform();
+    List customList = [];
+    final rawCustom = prefs.getString(kSharedCustomPlaylistsKey);
+    if (rawCustom != null && rawCustom.isNotEmpty) {
+      try {
+        customList = jsonDecode(rawCustom) as List;
+      } catch (_) {}
+    }
+
     if (!mounted) return;
     setState(() {
       _currentVersion = info.version;
@@ -144,6 +169,11 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
       _subtitleSize = prefs.getDouble(kPrefSubSize) ?? 24;
       _defaultAudio = prefs.getString(kPrefDefaultAudio) ?? 'English';
       _useAudioFilter = prefs.getBool(kPrefUseAudioFilter) ?? false;
+      _xtName = prefs.getString(kSharedXtreamNameKey) ?? 'My Xtream TV';
+      _xtServer = prefs.getString(kSharedXtreamServerKey) ?? '';
+      _xtUser = prefs.getString(kSharedXtreamUserKey) ?? '';
+      _xtPass = prefs.getString(kSharedXtreamPassKey) ?? '';
+      _savedCustomPlaylists = customList;
     });
     _checkForUpdates();
   }
@@ -152,6 +182,121 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     final prefs = await SharedPreferences.getInstance();
     await writer(prefs);
     widget.onSettingsChanged();
+  }
+
+  // Firestick-safe single-field modal editor (never traps focus between multiple TextFields)
+  Future<void> _editSingleField({
+    required String title,
+    required String initialValue,
+    required String hint,
+    bool obscure = false,
+    required void Function(String) onSaved,
+  }) async {
+    final ctrl = TextEditingController(text: initialValue);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF172235),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+        content: SizedBox(
+          width: 440,
+          child: TextField(
+            controller: ctrl,
+            autofocus: true,
+            obscureText: obscure,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (val) => Navigator.pop(ctx, val.trim()),
+            decoration: InputDecoration(
+              hintText: hint,
+              filled: true,
+              fillColor: const Color(0xFF0E1523),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+          ),
+        ),
+        actions: [
+          _ApolloButton(label: 'Cancel', compact: true, onTap: () => Navigator.pop(ctx)),
+          const SizedBox(width: 8),
+          _ApolloButton(label: 'OK', compact: true, primary: true, onTap: () => Navigator.pop(ctx, ctrl.text.trim())),
+        ],
+      ),
+    );
+    if (result != null && mounted) {
+      setState(() => onSaved(result));
+    }
+  }
+
+  Future<void> _saveUnifiedXtream() async {
+    final srv = _xtServer.trim().replaceAll(RegExp(r'/+$'), '');
+    final user = _xtUser.trim();
+    final pass = _xtPass.trim();
+    final name = _xtName.trim().isEmpty ? 'My Xtream TV' : _xtName.trim();
+
+    if (srv.isEmpty || user.isEmpty || pass.isEmpty) {
+      setState(() => _actionMessage = 'Please fill in Server URL, Username, and Password first.');
+      return;
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(kSharedXtreamNameKey, name);
+    await prefs.setString(kSharedXtreamServerKey, srv);
+    await prefs.setString(kSharedXtreamUserKey, user);
+    await prefs.setString(kSharedXtreamPassKey, pass);
+
+    final m3uUrl = '$srv/get.php?username=${Uri.encodeComponent(user)}&password=${Uri.encodeComponent(pass)}&type=m3u_plus&output=ts';
+    const xtId = 'xtream_unified_primary';
+
+    final updated = List.from(_savedCustomPlaylists);
+    updated.removeWhere((p) => p['id'] == xtId);
+    updated.insert(0, {'id': xtId, 'name': name, 'url': m3uUrl});
+
+    await prefs.setString(kSharedCustomPlaylistsKey, jsonEncode(updated));
+    if (mounted) {
+      setState(() {
+        _savedCustomPlaylists = updated;
+        _actionMessage = 'Saved "$name"! Applied to Live TV, Movies & Series.';
+      });
+    }
+    await widget.onPlaylistsUpdated(xtId);
+  }
+
+  Future<void> _saveCustomM3u() async {
+    final url = _m3uUrl.trim();
+    final name = _m3uName.trim().isEmpty ? 'Custom M3U' : _m3uName.trim();
+    if (url.isEmpty) {
+      setState(() => _actionMessage = 'Please enter an M3U URL first.');
+      return;
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final id = 'custom_${DateTime.now().millisecondsSinceEpoch}';
+    final updated = List.from(_savedCustomPlaylists);
+    updated.add({'id': id, 'name': name, 'url': url});
+    await prefs.setString(kSharedCustomPlaylistsKey, jsonEncode(updated));
+
+    if (mounted) {
+      setState(() {
+        _savedCustomPlaylists = updated;
+        _m3uName = '';
+        _m3uUrl = '';
+        _actionMessage = 'Added "$name" to Live TV Playlists.';
+      });
+    }
+    await widget.onPlaylistsUpdated(id);
+  }
+
+  Future<void> _deleteCustomPlaylist(String id) async {
+    final prefs = await SharedPreferences.getInstance();
+    final updated = List.from(_savedCustomPlaylists);
+    updated.removeWhere((p) => p['id'] == id);
+    await prefs.setString(kSharedCustomPlaylistsKey, jsonEncode(updated));
+    if (mounted) {
+      setState(() {
+        _savedCustomPlaylists = updated;
+        _actionMessage = 'Playlist removed.';
+      });
+    }
+    await widget.onPlaylistsUpdated(null);
   }
 
   String _formatBytes(int bytes) {
@@ -336,7 +481,6 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            // Header
             Container(
               padding: const EdgeInsets.fromLTRB(20, 12, 24, 10),
               decoration: const BoxDecoration(
@@ -365,11 +509,10 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
               ),
             ),
 
-            // 2-Pane Split Body
             Expanded(
               child: Row(
                 children: [
-                  // LEFT MENU (Boundary-locked at top & bottom)
+                  // LEFT MENU
                   Container(
                     width: 320,
                     color: const Color(0xFF0E1523),
@@ -377,6 +520,7 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
                       padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
                       children: [
                         _leftNavRow(id: 'account', icon: Icons.account_circle, label: 'Account & Subscription', autofocus: true, blockUp: true),
+                        _leftNavRow(id: 'playlists', icon: Icons.playlist_add, label: 'Playlists & Xtream Codes'),
                         _leftNavRow(id: 'language', icon: Icons.language, label: 'App Language', subtitle: _appLanguage),
                         _leftNavRow(id: 'save_login', icon: Icons.login, label: 'Save Log In'),
                         _leftNavRow(id: 'animations', icon: Icons.animation, label: 'App Animations'),
@@ -447,11 +591,8 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
             children: [
               Icon(icon, size: 19, color: isSelected ? const Color(0xFF29B6F6) : Colors.white70),
               const SizedBox(width: 10),
-              Expanded(
-                child: Text(label, style: TextStyle(fontSize: 14, fontWeight: isSelected ? FontWeight.bold : FontWeight.w500, color: Colors.white)),
-              ),
-              if (subtitle != null)
-                Text(subtitle.split(' ').first, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+              Expanded(child: Text(label, style: TextStyle(fontSize: 14, fontWeight: isSelected ? FontWeight.bold : FontWeight.w500, color: Colors.white))),
+              if (subtitle != null) Text(subtitle.split(' ').first, style: const TextStyle(fontSize: 11, color: Colors.white54)),
             ],
           ),
         ),
@@ -491,6 +632,8 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     switch (_selectedMenu) {
       case 'account':
         return _buildAccountSubscriptionPane();
+      case 'playlists':
+        return _buildPlaylistsSetupPane();
       case 'update':
         return _buildUpdatePane();
       case 'language':
@@ -590,7 +733,7 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
         return _buildInfoActionPane(
           icon: Icons.logout,
           title: 'Log Out',
-          description: 'Signs out of your ZIVO account on this device. Make sure you have your login details ready to sign back in.',
+          description: 'Signs out of your ZIVO account on this device.',
           buttonLabel: 'Log Out Now',
           isDanger: true,
           onPressed: () async {
@@ -603,7 +746,153 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     }
   }
 
-  // Merged Account & Subscription Pane
+  // ============================================================================
+  // UNIFIED XTREAM CODES & M3U SETUP (Applies to Live TV, Movies & Series)
+  // ============================================================================
+  Widget _fieldButtonRow({
+    required String label,
+    required String value,
+    required VoidCallback onTap,
+    bool maskValue = false,
+  }) {
+    final display = value.isEmpty
+        ? 'Tap to enter...'
+        : (maskValue ? '•' * value.length : value);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: _ApolloFocusItem(
+        backgroundColor: const Color(0xFF1A253A),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 130,
+                child: Text(label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
+              ),
+              Expanded(
+                child: Text(
+                  display,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 14, color: value.isEmpty ? Colors.white38 : Colors.white),
+                ),
+              ),
+              const Icon(Icons.edit, size: 16, color: Colors.white54),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPlaylistsSetupPane() {
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Playlists & Xtream Codes', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          const Text(
+            'Enter your Xtream Codes login once here — it automatically applies to Live TV (selectable in Playlists & Regions), Movies, and Series.',
+            style: TextStyle(fontSize: 13, color: Colors.white60),
+          ),
+          const SizedBox(height: 14),
+
+          const Text('XTREAM CODES ACCOUNT (LIVE TV + MOVIES + SERIES)', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFFFB300), letterSpacing: 1)),
+          const SizedBox(height: 8),
+          _fieldButtonRow(
+            label: 'Playlist Name',
+            value: _xtName,
+            onTap: () => _editSingleField(title: 'Xtream Playlist Name', initialValue: _xtName, hint: 'e.g. Static IPTV', onSaved: (v) => _xtName = v),
+          ),
+          _fieldButtonRow(
+            label: 'Server URL',
+            value: _xtServer,
+            onTap: () => _editSingleField(title: 'Xtream Server URL', initialValue: _xtServer, hint: 'http://server.com:8080', onSaved: (v) => _xtServer = v),
+          ),
+          _fieldButtonRow(
+            label: 'Username',
+            value: _xtUser,
+            onTap: () => _editSingleField(title: 'Xtream Username', initialValue: _xtUser, hint: 'Username', onSaved: (v) => _xtUser = v),
+          ),
+          _fieldButtonRow(
+            label: 'Password',
+            value: _xtPass,
+            maskValue: true,
+            onTap: () => _editSingleField(title: 'Xtream Password', initialValue: _xtPass, hint: 'Password', obscure: true, onSaved: (v) => _xtPass = v),
+          ),
+          const SizedBox(height: 8),
+          _ApolloButton(
+            icon: Icons.save,
+            label: 'Save & Apply to Live TV + Movies + Series',
+            primary: true,
+            onTap: _saveUnifiedXtream,
+          ),
+
+          if (_actionMessage != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: const Color(0x2200E676), borderRadius: BorderRadius.circular(8), border: Border.all(color: const Color(0xFF00E676))),
+              child: Text(_actionMessage!, style: const TextStyle(color: Color(0xFF00E676), fontWeight: FontWeight.bold, fontSize: 13)),
+            ),
+          ],
+
+          const SizedBox(height: 20),
+          const Divider(color: Colors.white12),
+          const SizedBox(height: 12),
+
+          const Text('ADD CUSTOM M3U URL (LIVE TV)', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6), letterSpacing: 1)),
+          const SizedBox(height: 8),
+          _fieldButtonRow(
+            label: 'M3U Name',
+            value: _m3uName,
+            onTap: () => _editSingleField(title: 'Custom M3U Name', initialValue: _m3uName, hint: 'My M3U List', onSaved: (v) => _m3uName = v),
+          ),
+          _fieldButtonRow(
+            label: 'M3U URL',
+            value: _m3uUrl,
+            onTap: () => _editSingleField(title: 'M3U Playlist URL', initialValue: _m3uUrl, hint: 'http://.../playlist.m3u', onSaved: (v) => _m3uUrl = v),
+          ),
+          const SizedBox(height: 6),
+          _ApolloButton(icon: Icons.add_link, label: 'Add M3U Playlist', compact: true, onTap: _saveCustomM3u),
+
+          if (_savedCustomPlaylists.isNotEmpty) ...[
+            const SizedBox(height: 18),
+            const Text('SAVED CUSTOM PLAYLISTS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white54, letterSpacing: 1)),
+            const SizedBox(height: 8),
+            ..._savedCustomPlaylists.map((pl) {
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                        decoration: BoxDecoration(color: const Color(0xFF172235), borderRadius: BorderRadius.circular(8)),
+                        child: Text((pl['name'] ?? 'Playlist').toString(), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _ApolloButton(
+                      icon: Icons.delete,
+                      label: 'Remove',
+                      compact: true,
+                      danger: true,
+                      onTap: () => _deleteCustomPlaylist((pl['id'] ?? '').toString()),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildAccountSubscriptionPane() {
     final tierTitle = !widget.paywallEnabled
         ? 'Open Beta (All Pro Features Unlocked)'
@@ -620,41 +909,23 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
           const SizedBox(height: 14),
           Row(
             children: [
-              Expanded(
-                child: _statCard(
-                  label: 'CURRENT SUBSCRIPTION',
-                  value: tierTitle,
-                  subvalue: widget.paywallEnabled ? 'Managed via ZIVO Portal' : 'Paywall disabled for beta',
-                  accent: tierColor,
-                ),
-              ),
+              Expanded(child: _statCard(label: 'CURRENT SUBSCRIPTION', value: tierTitle, subvalue: widget.paywallEnabled ? 'Managed via ZIVO Portal' : 'Paywall disabled for beta', accent: tierColor)),
               const SizedBox(width: 12),
-              Expanded(
-                child: _statCard(
-                  label: 'SIGNED IN ACCOUNT',
-                  value: widget.userEmail.isEmpty ? 'Not Signed In' : widget.userEmail,
-                  subvalue: 'ZIVO v$_currentVersion (Build $_currentBuild)',
-                  accent: const Color(0xFF29B6F6),
-                ),
-              ),
+              Expanded(child: _statCard(label: 'SIGNED IN ACCOUNT', value: widget.userEmail.isEmpty ? 'Not Signed In' : widget.userEmail, subvalue: 'ZIVO v$_currentVersion (Build $_currentBuild)', accent: const Color(0xFF29B6F6))),
             ],
           ),
           const SizedBox(height: 14),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: const Color(0xFF172235),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: Colors.white10),
-            ),
+            decoration: BoxDecoration(color: const Color(0xFF172235), borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.white10)),
             child: const Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('ZIVO PRO INCLUDES:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFFFB300), letterSpacing: 1)),
                 SizedBox(height: 6),
-                Text('• Split-Screen Live Preview (Zero Rebuffering)', style: TextStyle(fontSize: 13)),
-                Text('• Unlimited Custom M3U & Xtream Codes Playlists', style: TextStyle(fontSize: 13)),
+                Text('• Split-Screen Live Preview & Multi-View (2×2)', style: TextStyle(fontSize: 13)),
+                Text('• Unified Xtream Codes & Custom M3U (Live TV + VOD)', style: TextStyle(fontSize: 13)),
                 Text('• Closed Captions (CC), Multi-Audio & Quality Selector', style: TextStyle(fontSize: 13)),
                 SizedBox(height: 10),
                 Text('Sign up or manage plan on phone/PC:', style: TextStyle(fontSize: 11, color: Colors.white54)),
@@ -664,13 +935,7 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          _ApolloButton(
-            icon: Icons.workspace_premium,
-            label: widget.userEmail.isEmpty ? 'Sign In / Activate Pro' : 'Switch Account / Refresh Tier',
-            primary: true,
-            blockDown: true,
-            onTap: widget.onOpenLogin,
-          ),
+          _ApolloButton(icon: Icons.workspace_premium, label: widget.userEmail.isEmpty ? 'Sign In / Activate Pro' : 'Switch Account / Refresh Tier', primary: true, blockDown: true, onTap: widget.onOpenLogin),
         ],
       ),
     );
@@ -697,11 +962,7 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: _updateAvailable ? const Color(0x2200E676) : const Color(0xFF1A253A),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: _updateAvailable ? const Color(0xFF00E676) : Colors.white12),
-              ),
+              decoration: BoxDecoration(color: _updateAvailable ? const Color(0x2200E676) : const Color(0xFF1A253A), borderRadius: BorderRadius.circular(10), border: Border.all(color: _updateAvailable ? const Color(0xFF00E676) : Colors.white12)),
               child: Text(_updateStatusMsg!, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
             ),
           if (_downloadingUpdate) ...[
@@ -717,16 +978,9 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
             children: [
               _ApolloButton(icon: Icons.refresh, label: _checkingUpdate ? 'Checking...' : 'Check for Updates', onTap: _checkingUpdate ? () {} : _checkForUpdates),
               if (_latestApkUrl != null)
-                _ApolloButton(
-                  icon: Icons.download,
-                  label: _updateAvailable ? 'Download & Install $_latestTag' : 'Reinstall Latest ($_latestTag)',
-                  primary: _updateAvailable,
-                  onTap: _downloadingUpdate ? () {} : _downloadAndInstallUpdate,
-                ),
+                _ApolloButton(icon: Icons.download, label: _updateAvailable ? 'Download & Install $_latestTag' : 'Reinstall Latest ($_latestTag)', primary: _updateAvailable, onTap: _downloadingUpdate ? () {} : _downloadAndInstallUpdate),
             ],
           ),
-          const SizedBox(height: 14),
-          const Text('First-time tip: Allow "Install unknown apps" for ZIVO when Android/Firestick prompts.', style: TextStyle(fontSize: 12, color: Colors.white54)),
         ],
       ),
     );
@@ -931,8 +1185,6 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
         const Text('Devices authorized on your ZIVO profile.', style: TextStyle(color: Colors.white60, fontSize: 13)),
         const SizedBox(height: 16),
         _statCard(label: 'CURRENT DEVICE (ACTIVE)', value: Platform.isAndroid ? 'Android TV / Firestick' : Platform.operatingSystem.toUpperCase(), subvalue: 'ZIVO v$_currentVersion (Build $_currentBuild)', accent: const Color(0xFF00E676)),
-        const SizedBox(height: 12),
-        const Text('Multi-device tracking will automatically sync here once your ZIVO Docker Auth server is connected.', style: TextStyle(fontSize: 12, color: Colors.white54)),
       ],
     );
   }
@@ -968,7 +1220,6 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     );
   }
 
-  // Compact Radio List (Boundary-locked at top & bottom)
   Widget _buildRadioPane({
     required String title,
     required List<String> options,
@@ -1124,12 +1375,8 @@ class _ApolloFocusItemState extends State<_ApolloFocusItem> {
       skipTraversal: true,
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent || event is KeyRepeatEvent) {
-          if (widget.blockDown && event.logicalKey == LogicalKeyboardKey.arrowDown) {
-            return KeyEventResult.handled;
-          }
-          if (widget.blockUp && event.logicalKey == LogicalKeyboardKey.arrowUp) {
-            return KeyEventResult.handled;
-          }
+          if (widget.blockDown && event.logicalKey == LogicalKeyboardKey.arrowDown) return KeyEventResult.handled;
+          if (widget.blockUp && event.logicalKey == LogicalKeyboardKey.arrowUp) return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
       },
