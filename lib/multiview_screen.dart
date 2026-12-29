@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -5,14 +7,13 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 class ZivoMultiViewScreen extends StatefulWidget {
-  final List initialChannels;
+  final List initialChannels; // List of {'name', 'url', 'category'}
   final Set<String> favoriteUrls;
-  final List playlists;
+  final List playlists; // List of {'id', 'name', 'url'}
   final String activePlaylistId;
   final bool useHardwareDecoding;
   final String? startChannelUrl;
   final String? startChannelName;
-  final Color accentColor;
 
   const ZivoMultiViewScreen({
     super.key,
@@ -23,7 +24,6 @@ class ZivoMultiViewScreen extends StatefulWidget {
     required this.useHardwareDecoding,
     this.startChannelUrl,
     this.startChannelName,
-    this.accentColor = const Color(0xFFE50914),
   });
 
   @override
@@ -31,14 +31,21 @@ class ZivoMultiViewScreen extends StatefulWidget {
 }
 
 class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
-  int _screenCount = 2;
+  int _screenCount = 2; // 2 or 4
   int _activeAudioSlot = 0;
-  int? _expandedSlot; // Non-null when a single multi-view stream is expanded fullscreen
+
+  // Fullscreen expansion state (null = grid view, 0..3 = expanded slot)
+  int? _expandedSlot;
+  bool _showFsOverlay = true;
+  Timer? _fsHideTimer;
 
   final List<Player> _players = [];
   final List<VideoController> _controllers = [];
+
+  // Per-slot active channel info: {'name': ..., 'url': ...}
   final List _slotChannels = List.filled(4, null, growable: false);
 
+  // Picker state (persisted while inside Multi-View)
   late String _pickerPlaylistId;
   List _pickerChannels = [];
   bool _pickerLoading = false;
@@ -74,6 +81,7 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
       _controllers.add(c);
     }
 
+    // Seed slots: put currently playing channel in Screen 1 if provided
     if (widget.startChannelUrl != null && widget.startChannelUrl!.isNotEmpty) {
       _slotChannels[0] = {'name': widget.startChannelName ?? 'Live TV', 'url': widget.startChannelUrl};
     }
@@ -107,13 +115,37 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
     }
   }
 
-  Future<void> _expandSlotToFullscreen(int slot) async {
-    await _selectAudioSlot(slot);
-    setState(() => _expandedSlot = slot);
+  void _expandSlot(int slot) {
+    _selectAudioSlot(slot);
+    setState(() {
+      _expandedSlot = slot;
+      _showFsOverlay = true;
+    });
+    _resetFsTimer();
   }
 
-  void _minimizeFromFullscreen() {
-    setState(() => _expandedSlot = null);
+  void _minimizeToGrid() {
+    _fsHideTimer?.cancel();
+    setState(() {
+      _expandedSlot = null;
+      _showFsOverlay = true;
+    });
+  }
+
+  void _cycleExpandedSlot(int delta) {
+    if (_expandedSlot == null) return;
+    final next = (_expandedSlot! + delta + _screenCount) % _screenCount;
+    _expandSlot(next);
+  }
+
+  void _resetFsTimer() {
+    if (!_showFsOverlay && mounted) setState(() => _showFsOverlay = true);
+    _fsHideTimer?.cancel();
+    _fsHideTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted && _expandedSlot != null) {
+        setState(() => _showFsOverlay = false);
+      }
+    });
   }
 
   String _mapCategory(String rawGroup) {
@@ -151,11 +183,60 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
       _pickerPlaylistId = pl['id'].toString();
       _pickerLoading = true;
     });
+    const headers = {'User-Agent': 'IPTVSmartersPlayer', 'Accept': '*/*'};
     try {
-      final res = await http.get(
-        Uri.parse(pl['url'].toString()),
-        headers: const {'User-Agent': 'IPTVSmartersPlayer', 'Accept': '*/*'},
-      ).timeout(const Duration(seconds: 25));
+      final url = pl['url'].toString();
+
+      // Use player_api.php for Xtream playlists
+      if (url.contains('/get.php?')) {
+        final uri = Uri.parse(url);
+        final user = uri.queryParameters['username'] ?? '';
+        final pass = uri.queryParameters['password'] ?? '';
+        final base = url.split('/get.php').first;
+        if (user.isNotEmpty && pass.isNotEmpty) {
+          final u = Uri.encodeComponent(user);
+          final p = Uri.encodeComponent(pass);
+          final results = await Future.wait([
+            http.get(Uri.parse('$base/player_api.php?username=$u&password=$p&action=get_live_categories'), headers: headers).timeout(const Duration(seconds: 25)),
+            http.get(Uri.parse('$base/player_api.php?username=$u&password=$p&action=get_live_streams'), headers: headers).timeout(const Duration(seconds: 35)),
+          ]);
+          final catNames = {};
+          if (results[0].statusCode == 200) {
+            final rawCats = jsonDecode(results[0].body);
+            if (rawCats is List) {
+              for (final c in rawCats) {
+                if (c is Map) {
+                  catNames[(c['category_id'] ?? '').toString()] = (c['category_name'] ?? '').toString();
+                }
+              }
+            }
+          }
+          if (results[1].statusCode == 200) {
+            final rawStreams = jsonDecode(results[1].body);
+            if (rawStreams is List) {
+              final parsed = [];
+              for (final s in rawStreams) {
+                if (s is! Map) continue;
+                final sid = (s['stream_id'] ?? '').toString();
+                if (sid.isEmpty) continue;
+                final rawGroup = (catNames[(s['category_id'] ?? '').toString()] ?? '').toString();
+                parsed.add({
+                  'name': (s['name'] ?? 'Channel').toString(),
+                  'url': '$base/live/$u/$p/$sid.ts',
+                  'category': _mapCategory(rawGroup),
+                });
+              }
+              setDialogState(() {
+                _pickerChannels = parsed;
+                _pickerLoading = false;
+              });
+              return;
+            }
+          }
+        }
+      }
+
+      final res = await http.get(Uri.parse(url), headers: headers).timeout(const Duration(seconds: 30));
       if (res.statusCode == 200) {
         final parsed = _parseQuickM3u(res.body);
         setDialogState(() {
@@ -169,6 +250,7 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
   }
 
   void _openChannelPickerForSlot(int slot) {
+    _fsHideTimer?.cancel();
     showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -263,7 +345,7 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
                   const SizedBox(height: 10),
                   Expanded(
                     child: _pickerLoading
-                        ? Center(child: CircularProgressIndicator(color: widget.accentColor))
+                        ? const Center(child: CircularProgressIndicator(color: Color(0xFFE50914)))
                         : filtered.isEmpty
                             ? const Center(child: Text('No channels match this filter.', style: TextStyle(color: Colors.white60)))
                             : ListView.separated(
@@ -279,7 +361,6 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
                                     category: (ch['category'] ?? '').toString(),
                                     isCurrent: isCurrent,
                                     isFav: isFav,
-                                    accentColor: widget.accentColor,
                                     autofocus: index == 0,
                                     blockDown: index == (filtered.length > 300 ? 299 : filtered.length - 1),
                                     onTap: () async {
@@ -298,15 +379,101 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
           );
         },
       ),
-    );
+    ).then((_) {
+      if (_expandedSlot != null) _resetFsTimer();
+    });
   }
 
   @override
   void dispose() {
+    _fsHideTimer?.cancel();
     for (final p in _players) {
       p.dispose();
     }
     super.dispose();
+  }
+
+  Widget _buildExpandedView(int slot) {
+    final chName = _slotChannels[slot]?['name']?.toString() ?? 'Screen ${slot + 1}';
+
+    return Focus(
+      autofocus: !_showFsOverlay,
+      onKeyEvent: (n, e) {
+        if (e is KeyDownEvent && e.logicalKey != LogicalKeyboardKey.goBack && e.logicalKey != LogicalKeyboardKey.escape) {
+          if (!_showFsOverlay) {
+            _resetFsTimer();
+            return KeyEventResult.handled;
+          }
+          _resetFsTimer();
+        }
+        return KeyEventResult.ignored;
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: _resetFsTimer,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Video(controller: _controllers[slot], controls: NoVideoControls),
+            ),
+            if (_showFsOverlay)
+              Positioned(
+                top: 14,
+                left: 16,
+                right: 16,
+                child: SafeArea(
+                  child: Row(
+                    children: [
+                      _mvBtn(
+                        icon: Icons.grid_view_rounded,
+                        label: 'Back to Grid',
+                        active: true,
+                        autofocus: true,
+                        onTap: _minimizeToGrid,
+                      ),
+                      const SizedBox(width: 8),
+                      _mvBtn(
+                        icon: Icons.skip_previous,
+                        label: 'Prev',
+                        onTap: () => _cycleExpandedSlot(-1),
+                      ),
+                      const SizedBox(width: 6),
+                      _mvBtn(
+                        icon: Icons.skip_next,
+                        label: 'Next',
+                        onTap: () => _cycleExpandedSlot(1),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                          decoration: BoxDecoration(color: const Color(0x99000000), borderRadius: BorderRadius.circular(18)),
+                          child: Text('Screen ${slot + 1}: $chName', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      _mvBtn(
+                        icon: Icons.swap_horiz,
+                        label: 'Swap Channel',
+                        onTap: () => _openChannelPickerForSlot(slot),
+                      ),
+                      const SizedBox(width: 6),
+                      _mvBtn(
+                        icon: Icons.visibility_off,
+                        label: 'Hide',
+                        onTap: () {
+                          _fsHideTimer?.cancel();
+                          setState(() => _showFsOverlay = false);
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _buildTile(int slot) {
@@ -319,7 +486,6 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
         child: _MultiViewTileCard(
           autofocus: slot == 0,
           isAudioActive: isAudioActive,
-          accentColor: widget.accentColor,
           onTap: () {
             if (isAudioActive) {
               _openChannelPickerForSlot(slot);
@@ -327,7 +493,7 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
               _selectAudioSlot(slot);
             }
           },
-          onLongPress: () => _expandSlotToFullscreen(slot),
+          onLongPress: () => _expandSlot(slot),
           child: Stack(
             children: [
               Positioned.fill(
@@ -362,7 +528,7 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(color: const Color(0xCC0091EA), borderRadius: BorderRadius.circular(6)),
-                        child: const Text('Click: Swap  •  Hold: Fullscreen', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white)),
+                        child: const Text('Click: Swap • Hold: Fullscreen', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white)),
                       ),
                   ],
                 ),
@@ -374,54 +540,13 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
     );
   }
 
-  Widget _buildExpandedView(int slot) {
-    final chName = _slotChannels[slot]?['name']?.toString() ?? 'Screen ${slot + 1}';
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: Video(controller: _controllers[slot], controls: NoVideoControls),
-        ),
-        Positioned(
-          top: 14,
-          left: 16,
-          right: 16,
-          child: SafeArea(
-            child: Row(
-              children: [
-                _mvBtn(
-                  icon: Icons.grid_view_rounded,
-                  label: 'Back to Multi-View',
-                  active: true,
-                  autofocus: true,
-                  onTap: _minimizeFromFullscreen,
-                ),
-                const SizedBox(width: 12),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                  decoration: BoxDecoration(color: const Color(0xAA000000), borderRadius: BorderRadius.circular(18)),
-                  child: Text('Screen ${slot + 1}: $chName', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-                ),
-                const Spacer(),
-                _mvBtn(
-                  icon: Icons.swap_horiz,
-                  label: 'Change Channel',
-                  onTap: () => _openChannelPickerForSlot(slot),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return PopScope(
       canPop: _expandedSlot == null,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop && _expandedSlot != null) {
-          _minimizeFromFullscreen();
+          _minimizeToGrid();
         }
       },
       child: Scaffold(
@@ -462,17 +587,19 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
                           ),
                           const SizedBox(width: 10),
                           _mvBtn(
-                            icon: Icons.swap_horiz,
-                            label: 'Swap S${_activeAudioSlot + 1}',
+                            icon: Icons.fullscreen,
+                            label: 'Fullscreen S${_activeAudioSlot + 1}',
                             active: true,
-                            onTap: () => _openChannelPickerForSlot(_activeAudioSlot),
+                            onTap: () => _expandSlot(_activeAudioSlot),
                           ),
                           const SizedBox(width: 6),
                           _mvBtn(
-                            icon: Icons.fullscreen,
-                            label: 'Fullscreen S${_activeAudioSlot + 1}',
-                            onTap: () => _expandSlotToFullscreen(_activeAudioSlot),
+                            icon: Icons.swap_horiz,
+                            label: 'Swap S${_activeAudioSlot + 1}',
+                            onTap: () => _openChannelPickerForSlot(_activeAudioSlot),
                           ),
+                          const Spacer(),
+                          const Text('1st Click: Audio • 2nd: Swap • Hold: Fullscreen', style: TextStyle(fontSize: 11, color: Colors.white54)),
                         ],
                       ),
                     ),
@@ -494,7 +621,7 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
   }
 
   Widget _mvBtn({IconData? icon, required String label, required VoidCallback onTap, bool active = false, bool autofocus = false}) {
-    return _MvFocusButton(icon: icon, label: label, onTap: onTap, active: active, autofocus: autofocus, accentColor: widget.accentColor);
+    return _MvFocusButton(icon: icon, label: label, onTap: onTap, active: active, autofocus: autofocus);
   }
 }
 
@@ -504,14 +631,12 @@ class _MultiViewTileCard extends StatefulWidget {
   final VoidCallback onLongPress;
   final bool isAudioActive;
   final bool autofocus;
-  final Color accentColor;
 
   const _MultiViewTileCard({
     required this.child,
     required this.onTap,
     required this.onLongPress,
     required this.isAudioActive,
-    required this.accentColor,
     this.autofocus = false,
   });
 
@@ -524,7 +649,10 @@ class _MultiViewTileCardState extends State<_MultiViewTileCard> {
 
   @override
   Widget build(BuildContext context) {
-    final borderColor = _focused ? Colors.white : (widget.isAudioActive ? widget.accentColor : Colors.white24);
+    final borderColor = _focused
+        ? Colors.white
+        : (widget.isAudioActive ? const Color(0xFFE50914) : Colors.white24);
+
     return Material(
       color: Colors.black,
       borderRadius: BorderRadius.circular(10),
@@ -552,16 +680,8 @@ class _MvFocusButton extends StatefulWidget {
   final VoidCallback onTap;
   final bool active;
   final bool autofocus;
-  final Color accentColor;
 
-  const _MvFocusButton({
-    this.icon,
-    required this.label,
-    required this.onTap,
-    required this.accentColor,
-    this.active = false,
-    this.autofocus = false,
-  });
+  const _MvFocusButton({this.icon, required this.label, required this.onTap, this.active = false, this.autofocus = false});
 
   @override
   State<_MvFocusButton> createState() => _MvFocusButtonState();
@@ -573,7 +693,7 @@ class _MvFocusButtonState extends State<_MvFocusButton> {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: widget.active ? widget.accentColor : const Color(0xFF26262E),
+      color: widget.active ? const Color(0xFFE50914) : const Color(0xFF26262E),
       borderRadius: BorderRadius.circular(18),
       child: InkWell(
         autofocus: widget.autofocus,
@@ -581,7 +701,7 @@ class _MvFocusButtonState extends State<_MvFocusButton> {
         onFocusChange: (f) => setState(() => _focused = f),
         onTap: widget.onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(18),
             border: Border.all(color: _focused ? Colors.white : Colors.transparent, width: 2),
@@ -606,7 +726,6 @@ class _PickerChannelRow extends StatefulWidget {
   final bool isFav;
   final bool autofocus;
   final bool blockDown;
-  final Color accentColor;
   final VoidCallback onTap;
 
   const _PickerChannelRow({
@@ -614,7 +733,6 @@ class _PickerChannelRow extends StatefulWidget {
     required this.category,
     required this.isCurrent,
     required this.isFav,
-    required this.accentColor,
     required this.onTap,
     this.autofocus = false,
     this.blockDown = false,
@@ -639,7 +757,7 @@ class _PickerChannelRowState extends State<_PickerChannelRow> {
         return KeyEventResult.ignored;
       },
       child: Material(
-        color: widget.isCurrent ? widget.accentColor : const Color(0xFF222736),
+        color: widget.isCurrent ? const Color(0xFFE50914) : const Color(0xFF222736),
         borderRadius: BorderRadius.circular(8),
         child: InkWell(
           autofocus: widget.autofocus,
