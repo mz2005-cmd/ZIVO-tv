@@ -9,6 +9,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'settings_screen.dart';
 import 'vod_screen.dart';
+import 'multiview_screen.dart';
 
 // ============================================================================
 // MONETIZATION, AUTH & AUTO-CLEANED PLAYLIST BASE URL
@@ -254,6 +255,9 @@ class _HomeScreenState extends State<HomeScreen> {
   final List<FocusNode> _fsTopNodes = List.generate(6, (_) => FocusNode());
   double _savedBrowseOffset = 0.0;
   Timer? _fsAutoHideTimer;
+  Timer? _sleepTimer;
+  int _sleepMinutesLeft = 0;
+  bool _showStreamInfoHud = false;
 
   // Player live state
   TvChannel? _playingChannel;
@@ -344,6 +348,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _fsAutoHideTimer?.cancel();
+    _sleepTimer?.cancel();
     _browseScrollController.dispose();
     _activeChannelFocusNode.dispose();
     for (final node in _fsTopNodes) {
@@ -708,6 +713,45 @@ class _HomeScreenState extends State<HomeScreen> {
     await _startChannelPlayback(_playingContextList[nextIdx]);
   }
 
+  void _setSleepTimer(int minutes) {
+    _sleepTimer?.cancel();
+    setState(() => _sleepMinutesLeft = minutes);
+    if (minutes > 0) {
+      _sleepTimer = Timer(Duration(minutes: minutes), () {
+        if (mounted) {
+          _player.stop();
+          SystemNavigator.pop();
+        }
+      });
+    }
+  }
+
+  void _openSleepTimerDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1A20),
+        title: const Text('Sleep Timer'),
+        content: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [0, 15, 30, 60, 90].map((m) {
+            return TvFocusableCard(
+              autofocus: m == 0,
+              backgroundColor: _sleepMinutesLeft == m ? const Color(0xFFE50914) : const Color(0xFF2B2B33),
+              borderRadius: 8,
+              onTap: () { _setSleepTimer(m); Navigator.pop(ctx); },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                child: Text(m == 0 ? 'Off' : '$m min', style: const TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            );
+          }).toList(),
+        ),
+      ),
+    );
+  }
+
   String _liveResolutionLabel() {
     if (_videoWidth > 0 && _videoHeight > 0) return '${_videoWidth}×$_videoHeight';
     return _playingChannel?.advertisedQuality ?? 'Auto';
@@ -744,6 +788,96 @@ class _HomeScreenState extends State<HomeScreen> {
           onOpenLogin: _openAccountLoginDialog,
           onSettingsChanged: _reloadPreferences,
         ),
+      ),
+    );
+  }
+
+  // ============================================================================
+  // FIRESTICK-SAFE INPUT FIELD & EXIT CONFIRMATION
+  // ============================================================================
+  Widget _tvInputField({
+    required TextEditingController controller,
+    required String label,
+    required FocusNode focusNode,
+    FocusNode? prevFocus,
+    FocusNode? nextFocus,
+    bool obscureText = false,
+    bool autofocus = false,
+  }) {
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent) {
+          if (event.logicalKey == LogicalKeyboardKey.arrowDown && nextFocus != null) {
+            nextFocus.requestFocus();
+            return KeyEventResult.handled;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.arrowUp && prevFocus != null) {
+            prevFocus.requestFocus();
+            return KeyEventResult.handled;
+          }
+        }
+        return KeyEventResult.ignored;
+      },
+      child: TextField(
+        controller: controller,
+        focusNode: focusNode,
+        autofocus: autofocus,
+        obscureText: obscureText,
+        textInputAction: nextFocus != null ? TextInputAction.next : TextInputAction.done,
+        onSubmitted: (_) => nextFocus?.requestFocus(),
+        decoration: InputDecoration(
+          labelText: label,
+          filled: true,
+          fillColor: const Color(0xFF282830),
+          focusedBorder: OutlineInputBorder(
+            borderSide: const BorderSide(color: Color(0xFF29B6F6), width: 2),
+            borderRadius: BorderRadius.circular(8),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openExitConfirmDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1A20),
+        title: const Row(
+          children: [
+            Icon(Icons.exit_to_app, color: Color(0xFFE50914)),
+            SizedBox(width: 10),
+            Text('Exit ZIVO?', style: TextStyle(fontWeight: FontWeight.bold)),
+          ],
+        ),
+        content: const Text('Are you sure you want to close ZIVO and return to your TV home screen?'),
+        actions: [
+          TvFocusableCard(
+            autofocus: true,
+            backgroundColor: const Color(0xFF2B2B33),
+            borderRadius: 8,
+            onTap: () => Navigator.pop(ctx),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              child: Text('Continue Watching', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TvFocusableCard(
+            backgroundColor: const Color(0xFFE50914),
+            borderRadius: 8,
+            onTap: () {
+              Navigator.pop(ctx);
+              SystemNavigator.pop();
+            },
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              child: Text('Exit App', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -796,6 +930,10 @@ class _HomeScreenState extends State<HomeScreen> {
                       _toolTile(icon: Icons.refresh, label: 'Reload Stream', onTap: () { Navigator.pop(dialogContext); _startChannelPlayback(_playingChannel!); }),
                       const SizedBox(height: 8),
                       _toolTile(icon: Icons.visibility_off, iconColor: Colors.redAccent, label: 'Hide Dead Channel', onTap: () { Navigator.pop(dialogContext); _hideChannel(_playingChannel!); }),
+                      const SizedBox(height: 8),
+                      _toolTile(icon: Icons.bedtime, iconColor: Colors.purpleAccent, label: _sleepMinutesLeft > 0 ? 'Sleep Timer ($_sleepMinutesLeft min)' : 'Sleep Timer (Off)', onTap: () { Navigator.pop(dialogContext); _openSleepTimerDialog(); }),
+                      const SizedBox(height: 8),
+                      _toolTile(icon: Icons.analytics_outlined, iconColor: Colors.cyanAccent, label: _showStreamInfoHud ? 'Hide Stream Info HUD' : 'Show Stream Info HUD', onTap: () { setState(() => _showStreamInfoHud = !_showStreamInfoHud); setDialogState(() {}); }),
                       const SizedBox(height: 14),
                       const Text('Playback Speed', style: TextStyle(fontSize: 13, color: Colors.white70, fontWeight: FontWeight.bold)),
                       const SizedBox(height: 8),
@@ -987,6 +1125,9 @@ class _HomeScreenState extends State<HomeScreen> {
   void _openAccountLoginDialog() {
     final emailCtrl = TextEditingController(text: _userEmail);
     final passCtrl = TextEditingController();
+    final fEmail = FocusNode();
+    final fPass = FocusNode();
+    final fSignIn = FocusNode();
     String? statusMsg;
     bool busy = false;
 
@@ -1001,19 +1142,27 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(controller: emailCtrl, decoration: const InputDecoration(labelText: 'Email', filled: true, fillColor: Color(0xFF282830))),
+                _tvInputField(controller: emailCtrl, label: 'Email', focusNode: fEmail, nextFocus: fPass, autofocus: true),
                 const SizedBox(height: 10),
-                TextField(controller: passCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Password / Activation Key', filled: true, fillColor: Color(0xFF282830))),
+                _tvInputField(controller: passCtrl, label: 'Password / Activation Key', focusNode: fPass, prevFocus: fEmail, nextFocus: fSignIn, obscureText: true),
                 if (statusMsg != null) ...[const SizedBox(height: 10), Text(statusMsg!, style: const TextStyle(color: Colors.amberAccent, fontSize: 13))],
               ],
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFE50914)),
-              onPressed: busy
-                  ? null
+            TvFocusableCard(
+              backgroundColor: const Color(0xFF2B2B33),
+              borderRadius: 8,
+              onTap: () => Navigator.pop(ctx),
+              child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10), child: Text('Cancel')),
+            ),
+            const SizedBox(width: 8),
+            TvFocusableCard(
+              focusNode: fSignIn,
+              backgroundColor: const Color(0xFFE50914),
+              borderRadius: 8,
+              onTap: busy
+                  ? () {}
                   : () async {
                       setDialogState(() { busy = true; statusMsg = 'Connecting to ZIVO Auth...'; });
                       try {
@@ -1037,7 +1186,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         setDialogState(() { busy = false; statusMsg = 'Auth server not connected yet.'; });
                       }
                     },
-              child: const Text('Sign In', style: TextStyle(color: Colors.white)),
+              child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10), child: Text('Sign In', style: TextStyle(fontWeight: FontWeight.bold))),
             ),
           ],
         ),
@@ -1172,27 +1321,39 @@ class _HomeScreenState extends State<HomeScreen> {
   void _openAddM3uDialog() {
     final nameCtrl = TextEditingController();
     final urlCtrl = TextEditingController();
+    final fName = FocusNode();
+    final fUrl = FocusNode();
+    final fSave = FocusNode();
+
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1A1A20),
         title: const Text('Add Custom M3U URL'),
         content: SizedBox(
-          width: 400,
+          width: 420,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Playlist Name', filled: true, fillColor: Color(0xFF282830))),
+              _tvInputField(controller: nameCtrl, label: 'Playlist Name', focusNode: fName, nextFocus: fUrl, autofocus: true),
               const SizedBox(height: 12),
-              TextField(controller: urlCtrl, decoration: const InputDecoration(labelText: 'M3U URL (http://...)', filled: true, fillColor: Color(0xFF282830))),
+              _tvInputField(controller: urlCtrl, label: 'M3U URL (http://...)', focusNode: fUrl, prevFocus: fName, nextFocus: fSave),
             ],
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFE50914)),
-            onPressed: () async {
+          TvFocusableCard(
+            backgroundColor: const Color(0xFF2B2B33),
+            borderRadius: 8,
+            onTap: () => Navigator.pop(ctx),
+            child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10), child: Text('Cancel')),
+          ),
+          const SizedBox(width: 8),
+          TvFocusableCard(
+            focusNode: fSave,
+            backgroundColor: const Color(0xFFE50914),
+            borderRadius: 8,
+            onTap: () async {
               final url = urlCtrl.text.trim();
               if (url.isEmpty) return;
               final newPl = PlaylistSource(id: 'custom_${DateTime.now().millisecondsSinceEpoch}', name: nameCtrl.text.trim().isEmpty ? 'Custom M3U' : nameCtrl.text.trim(), url: url);
@@ -1201,7 +1362,7 @@ class _HomeScreenState extends State<HomeScreen> {
               if (ctx.mounted) Navigator.pop(ctx);
               await _selectPlaylist(newPl);
             },
-            child: const Text('Save & Load', style: TextStyle(color: Colors.white)),
+            child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10), child: Text('Save & Load', style: TextStyle(fontWeight: FontWeight.bold))),
           ),
         ],
       ),
@@ -1213,33 +1374,48 @@ class _HomeScreenState extends State<HomeScreen> {
     final serverCtrl = TextEditingController();
     final userCtrl = TextEditingController();
     final passCtrl = TextEditingController();
+
+    final fName = FocusNode();
+    final fServer = FocusNode();
+    final fUser = FocusNode();
+    final fPass = FocusNode();
+    final fSave = FocusNode();
+
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1A1A20),
         title: const Text('Add Xtream Codes Login'),
         content: SizedBox(
-          width: 400,
+          width: 420,
           child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Playlist Name', filled: true, fillColor: Color(0xFF282830))),
+                _tvInputField(controller: nameCtrl, label: 'Playlist Name', focusNode: fName, nextFocus: fServer, autofocus: true),
                 const SizedBox(height: 10),
-                TextField(controller: serverCtrl, decoration: const InputDecoration(labelText: 'Server URL (http://host:8080)', filled: true, fillColor: Color(0xFF282830))),
+                _tvInputField(controller: serverCtrl, label: 'Server URL (http://host:8080)', focusNode: fServer, prevFocus: fName, nextFocus: fUser),
                 const SizedBox(height: 10),
-                TextField(controller: userCtrl, decoration: const InputDecoration(labelText: 'Username', filled: true, fillColor: Color(0xFF282830))),
+                _tvInputField(controller: userCtrl, label: 'Username', focusNode: fUser, prevFocus: fServer, nextFocus: fPass),
                 const SizedBox(height: 10),
-                TextField(controller: passCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Password', filled: true, fillColor: Color(0xFF282830))),
+                _tvInputField(controller: passCtrl, label: 'Password', focusNode: fPass, prevFocus: fUser, nextFocus: fSave, obscureText: true),
               ],
             ),
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFE50914)),
-            onPressed: () async {
+          TvFocusableCard(
+            backgroundColor: const Color(0xFF2B2B33),
+            borderRadius: 8,
+            onTap: () => Navigator.pop(ctx),
+            child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10), child: Text('Cancel')),
+          ),
+          const SizedBox(width: 8),
+          TvFocusableCard(
+            focusNode: fSave,
+            backgroundColor: const Color(0xFFE50914),
+            borderRadius: 8,
+            onTap: () async {
               final rawServer = serverCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
               final user = Uri.encodeComponent(userCtrl.text.trim());
               final pass = Uri.encodeComponent(passCtrl.text.trim());
@@ -1251,7 +1427,7 @@ class _HomeScreenState extends State<HomeScreen> {
               if (ctx.mounted) Navigator.pop(ctx);
               await _selectPlaylist(newPl);
             },
-            child: const Text('Save & Load', style: TextStyle(color: Colors.white)),
+            child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10), child: Text('Save & Load', style: TextStyle(fontWeight: FontWeight.bold))),
           ),
         ],
       ),
@@ -1371,11 +1547,24 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         if (_isBuffering)
           const Center(child: CircularProgressIndicator(color: Color(0xFFE50914), strokeWidth: 4)),
+        if (_showStreamInfoHud && _playingChannel != null)
+          Positioned(
+            bottom: 14,
+            left: 14,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(color: const Color(0xBB000000), borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.white24)),
+              child: Text(
+                'Res: ${_liveResolutionLabel()}  •  Decoder: ${_useHardwareDecoding ? "HW" : "SW"}  •  Speed: ${_playbackSpeed}x${_sleepMinutesLeft > 0 ? "  •  Sleep: ${_sleepMinutesLeft}m" : ""}',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.cyanAccent),
+              ),
+            ),
+          ),
       ],
     );
   }
 
-  // Fullscreen Player with Explicit Left/Right Top Bar Traversal (fixes stopping at Next)
+  // Fullscreen Player with Explicit Left/Right Top Bar Traversal
   Widget _buildFullScreenPlayer() {
     final ch = _playingChannel!;
     final isFav = _favoriteUrls.contains(ch.url);
@@ -1397,7 +1586,6 @@ class _HomeScreenState extends State<HomeScreen> {
               _resetFsAutoHideTimer(focusBarIfHidden: true);
               return KeyEventResult.handled;
             }
-            // Explicit Left/Right navigation across all 6 top bar buttons
             final currentIdx = _fsTopNodes.indexWhere((n) => n.hasFocus);
             if (key == LogicalKeyboardKey.arrowRight) {
               _resetFsAutoHideTimer();
@@ -1626,9 +1814,14 @@ class _HomeScreenState extends State<HomeScreen> {
     final visibleSidebarCategories = kSidebarCategories.where((c) => !_hiddenCategories.contains(c.id)).toList();
 
     return PopScope(
-      canPop: !_isFullScreen,
+      canPop: false,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && _isFullScreen) _exitFullScreen();
+        if (didPop) return;
+        if (_isFullScreen) {
+          _exitFullScreen();
+        } else {
+          _openExitConfirmDialog();
+        }
       },
       child: _isFullScreen && _playingChannel != null
           ? _buildFullScreenPlayer()
@@ -1675,25 +1868,42 @@ class _HomeScreenState extends State<HomeScreen> {
                                 children: [
                                   if (kEnablePaywall && !_isProAccount)
                                     _buildSidebarItem(icon: Icons.workspace_premium, label: 'Upgrade to Pro', iconColor: const Color(0xFFFFB300), blockUp: true, onTap: _openUpgradeDialog),
-                                  _buildSidebarItem(
-                                    icon: Icons.movie_filter,
-                                    label: 'Movies & Series (VOD)',
-                                    iconColor: const Color(0xFFFF7A00),
-                                    blockUp: !(kEnablePaywall && !_isProAccount),
-                                    onTap: () {
-                                      Navigator.push(
-                                        context,
-                                        MaterialPageRoute(
-                                          builder: (_) => ZivoVodScreen(useHardwareDecoding: _useHardwareDecoding),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                  _buildSidebarItem(icon: Icons.search, label: _searchQuery.isEmpty ? 'Search' : 'Search: $_searchQuery', iconColor: _searchQuery.isEmpty ? Colors.white70 : const Color(0xFFE50914), onTap: _openSearchDialog),
+                                  _buildSidebarItem(icon: Icons.search, label: _searchQuery.isEmpty ? 'Search' : 'Search: $_searchQuery', iconColor: _searchQuery.isEmpty ? Colors.white70 : const Color(0xFFE50914), blockUp: !(kEnablePaywall && !_isProAccount), onTap: _openSearchDialog),
                                   _buildSidebarItem(icon: Icons.playlist_play, label: _activePlaylist.name, iconColor: const Color(0xFFE50914), onTap: _openPlaylistManagerDialog),
                                   _buildSidebarItem(icon: _viewMode == 'list' ? Icons.grid_view : Icons.view_sidebar, label: _viewMode == 'list' ? 'Switch to Grid' : 'Switch to Split List', iconColor: Colors.white70, onTap: () => _setViewMode(_viewMode == 'list' ? 'grid' : 'list')),
                                   _buildSidebarItem(icon: Icons.settings, label: 'Profile & Settings', iconColor: const Color(0xFF29B6F6), onTap: _openApolloSettingsScreen),
                                   const Divider(color: Colors.white12, height: 16, indent: 12, endIndent: 12),
+                                  _buildSidebarItem(
+                                    icon: Icons.movie_filter,
+                                    label: 'Movies',
+                                    iconColor: const Color(0xFFFF7A00),
+                                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ZivoVodScreen(useHardwareDecoding: _useHardwareDecoding, initialContentType: 'movie'))),
+                                  ),
+                                  _buildSidebarItem(
+                                    icon: Icons.live_tv_rounded,
+                                    label: 'Series',
+                                    iconColor: const Color(0xFFAB47BC),
+                                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ZivoVodScreen(useHardwareDecoding: _useHardwareDecoding, initialContentType: 'series'))),
+                                  ),
+                                  _buildSidebarItem(
+                                    icon: Icons.grid_view_rounded,
+                                    label: 'Multi-View (2×2)',
+                                    iconColor: const Color(0xFF00E676),
+                                    onTap: () {
+                                      if (!_hasProAccess) {
+                                        _openUpgradeDialog(highlightFeature: 'Multi-View (2×2 Screens)');
+                                        return;
+                                      }
+                                      final chMaps = channels.map((c) => {'name': c.name, 'url': c.url}).toList();
+                                      Navigator.push(context, MaterialPageRoute(builder: (_) => ZivoMultiViewScreen(channels: chMaps, useHardwareDecoding: _useHardwareDecoding)));
+                                    },
+                                  ),
+                                  const Divider(color: Colors.white12, height: 16, indent: 12, endIndent: 12),
+                                  if (_sidebarExpanded)
+                                    const Padding(
+                                      padding: EdgeInsets.fromLTRB(16, 2, 12, 4),
+                                      child: Text('LIVE TV', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white38, letterSpacing: 1.2)),
+                                    ),
                                   ...List.generate(visibleSidebarCategories.length, (i) {
                                     final cat = visibleSidebarCategories[i];
                                     return _buildSidebarItem(
