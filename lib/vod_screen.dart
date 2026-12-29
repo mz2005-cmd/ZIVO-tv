@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 const String kVodHistoryKey = 'zivo_vod_history_v1';
+const String kVodProgressPrefix = 'zivo_vod_pos_';
 const String kTmdbApiKeyPref = 'zivo_tmdb_api_key';
 const String kXtreamVodServerPref = 'zivo_xtream_vod_server';
 const String kXtreamVodUserPref = 'zivo_xtream_vod_user';
@@ -21,9 +22,9 @@ class VodItem {
   final String synopsis;
   final String year;
   final String rating;
-  final String mediaType; // 'movie' or 'series'
-  final String sourceType; // 'archive', 'deeplink', 'xtream'
-  final String streamUrl; // Direct URL for xtream, or archive identifier
+  final String mediaType;
+  final String sourceType;
+  final String streamUrl;
 
   const VodItem({
     required this.id,
@@ -64,17 +65,21 @@ class VodItem {
 
 class ZivoVodScreen extends StatefulWidget {
   final bool useHardwareDecoding;
+  final String initialContentType;
 
-  const ZivoVodScreen({super.key, required this.useHardwareDecoding});
+  const ZivoVodScreen({
+    super.key,
+    required this.useHardwareDecoding,
+    this.initialContentType = 'movie',
+  });
 
   @override
   State<ZivoVodScreen> createState() => _ZivoVodScreenState();
 }
 
 class _ZivoVodScreenState extends State<ZivoVodScreen> {
-  // Sources: 'archive' (Public Domain), 'deeplink' (Tubi/Pluto/Plex), 'xtream' (Xtream VOD)
   String _activeSource = 'archive';
-  String _contentType = 'movie'; // 'movie' or 'series'
+  String _contentType = 'movie';
   String _searchQuery = '';
 
   bool _isLoading = true;
@@ -82,7 +87,6 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
   List<VodItem> _items = [];
   List<VodItem> _watchHistory = [];
 
-  // Saved credentials
   String _tmdbKey = '';
   String _xtreamServer = '';
   String _xtreamUser = '';
@@ -91,6 +95,7 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
   @override
   void initState() {
     super.initState();
+    _contentType = widget.initialContentType;
     _loadPrefsAndFetch();
   }
 
@@ -152,7 +157,6 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
     }
   }
 
-  // 1. Internet Archive Public Domain VOD (Zero Login, Instant Play)
   Future<void> _fetchArchiveMovies() async {
     final collection = _contentType == 'movie' ? 'feature_films' : 'classic_tv';
     final uri = Uri.parse(
@@ -187,7 +191,7 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
           rating: 'FREE',
           mediaType: _contentType,
           sourceType: 'archive',
-          streamUrl: id, // Resolved to exact MP4 on click
+          streamUrl: id,
         ),
       );
     }
@@ -199,13 +203,10 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
     });
   }
 
-  // 2. Free Streaming Hub (TMDB Trending/Latest -> Deep-link to Tubi, Pluto, Plex)
   Future<void> _fetchDeepLinkCatalog() async {
     if (_tmdbKey.isEmpty) {
-      // Built-in curated starter list so the Hub works even before adding a free TMDB API key
-      final curated = _contentType == 'movie' ? _curatedFreeMovies : _curatedFreeSeries;
       setState(() {
-        _items = curated;
+        _items = _contentType == 'movie' ? _curatedFreeMovies : _curatedFreeSeries;
         _isLoading = false;
       });
       return;
@@ -245,7 +246,6 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
     });
   }
 
-  // 3. Xtream Codes Native VOD & Series API (player_api.php)
   Future<void> _fetchXtreamVod() async {
     if (_xtreamServer.isEmpty || _xtreamUser.isEmpty || _xtreamPass.isEmpty) {
       setState(() {
@@ -311,11 +311,62 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
     });
   }
 
+  Widget _vodInputField({
+    required TextEditingController controller,
+    required String label,
+    required FocusNode focusNode,
+    FocusNode? prevFocus,
+    FocusNode? nextFocus,
+    bool obscureText = false,
+    bool autofocus = false,
+  }) {
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent) {
+          if (event.logicalKey == LogicalKeyboardKey.arrowDown && nextFocus != null) {
+            nextFocus.requestFocus();
+            return KeyEventResult.handled;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.arrowUp && prevFocus != null) {
+            prevFocus.requestFocus();
+            return KeyEventResult.handled;
+          }
+        }
+        return KeyEventResult.ignored;
+      },
+      child: TextField(
+        controller: controller,
+        focusNode: focusNode,
+        autofocus: autofocus,
+        obscureText: obscureText,
+        textInputAction: nextFocus != null ? TextInputAction.next : TextInputAction.done,
+        onSubmitted: (_) => nextFocus?.requestFocus(),
+        decoration: InputDecoration(
+          labelText: label,
+          filled: true,
+          fillColor: const Color(0xFF222A3A),
+          focusedBorder: OutlineInputBorder(
+            borderSide: const BorderSide(color: Color(0xFF29B6F6), width: 2),
+            borderRadius: BorderRadius.circular(8),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _openVodSetupDialog() {
     final tmdbCtrl = TextEditingController(text: _tmdbKey);
     final srvCtrl = TextEditingController(text: _xtreamServer);
     final userCtrl = TextEditingController(text: _xtreamUser);
     final passCtrl = TextEditingController(text: _xtreamPass);
+
+    final fTmdb = FocusNode();
+    final fSrv = FocusNode();
+    final fUser = FocusNode();
+    final fPass = FocusNode();
+    final fSave = FocusNode();
 
     showDialog<void>(
       context: context,
@@ -331,27 +382,27 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
               children: [
                 const Text('Free Streaming Hub (Optional TMDB API Key)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
                 const SizedBox(height: 6),
-                TextField(
-                  controller: tmdbCtrl,
-                  decoration: const InputDecoration(hintText: 'Paste free TMDB v3 API key for live Trending...', filled: true, fillColor: Color(0xFF222A3A)),
-                ),
+                _vodInputField(controller: tmdbCtrl, label: 'TMDB v3 API Key (Optional)', focusNode: fTmdb, nextFocus: fSrv, autofocus: true),
                 const SizedBox(height: 16),
                 const Text('Xtream Codes VOD Login (Movies & Series)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFFE50914))),
                 const SizedBox(height: 6),
-                TextField(controller: srvCtrl, decoration: const InputDecoration(labelText: 'Server URL (http://host:8080)', filled: true, fillColor: Color(0xFF222A3A))),
+                _vodInputField(controller: srvCtrl, label: 'Server URL (http://host:8080)', focusNode: fSrv, prevFocus: fTmdb, nextFocus: fUser),
                 const SizedBox(height: 8),
-                TextField(controller: userCtrl, decoration: const InputDecoration(labelText: 'Username', filled: true, fillColor: Color(0xFF222A3A))),
+                _vodInputField(controller: userCtrl, label: 'Username', focusNode: fUser, prevFocus: fSrv, nextFocus: fPass),
                 const SizedBox(height: 8),
-                TextField(controller: passCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Password', filled: true, fillColor: Color(0xFF222A3A))),
+                _vodInputField(controller: passCtrl, label: 'Password', focusNode: fPass, prevFocus: fUser, nextFocus: fSave, obscureText: true),
               ],
             ),
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFE50914)),
-            onPressed: () async {
+          _VodPill(label: 'Cancel', onTap: () => Navigator.pop(ctx)),
+          const SizedBox(width: 8),
+          _VodPill(
+            label: 'Save & Reload',
+            active: true,
+            focusNode: fSave,
+            onTap: () async {
               final prefs = await SharedPreferences.getInstance();
               await prefs.setString(kTmdbApiKeyPref, tmdbCtrl.text.trim());
               await prefs.setString(kXtreamVodServerPref, srvCtrl.text.trim());
@@ -368,7 +419,6 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
               if (ctx.mounted) Navigator.pop(ctx);
               await _fetchActiveSource();
             },
-            child: const Text('Save & Reload', style: TextStyle(color: Colors.white)),
           ),
         ],
       ),
@@ -416,10 +466,50 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
     );
   }
 
+  List<Widget> _buildHorizontalRow(String title, List<VodItem> list, {bool autofocusFirst = false}) {
+    if (list.isEmpty) return [];
+    return [
+      SliverPadding(
+        padding: const EdgeInsets.fromLTRB(18, 10, 18, 8),
+        sliver: SliverToBoxAdapter(
+          child: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
+        ),
+      ),
+      SliverToBoxAdapter(
+        child: SizedBox(
+          height: 200,
+          child: ListView.separated(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            scrollDirection: Axis.horizontal,
+            itemCount: list.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 12),
+            itemBuilder: (context, i) => SizedBox(
+              width: 128,
+              child: _PosterCard(
+                item: list[i],
+                autofocus: autofocusFirst && i == 0,
+                onTap: () => _openDetails(list[i]),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final q = _searchQuery.toLowerCase();
     final filtered = q.isEmpty ? _items : _items.where((i) => i.title.toLowerCase().contains(q)).toList();
+
+    final trendingList = filtered.take(15).toList();
+    final topImdbList = [...filtered]
+      ..sort((a, b) {
+        final ra = double.tryParse(a.rating.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0;
+        final rb = double.tryParse(b.rating.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0;
+        return rb.compareTo(ra);
+      });
+    final recentlyAddedList = [...filtered]..sort((a, b) => b.year.compareTo(a.year));
 
     return Scaffold(
       backgroundColor: const Color(0xFF101014),
@@ -427,32 +517,19 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top Bar
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
               child: Row(
                 children: [
                   _VodPill(icon: Icons.arrow_back, label: 'Live TV', onTap: () => Navigator.pop(context)),
                   const SizedBox(width: 14),
-                  const Text('ZIVO VOD', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, letterSpacing: 1.5)),
+                  Text(_contentType == 'movie' ? 'ZIVO MOVIES' : 'ZIVO SERIES', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, letterSpacing: 1.5)),
                   const SizedBox(width: 18),
-                  _VodPill(
-                    label: 'Free Classics',
-                    active: _activeSource == 'archive',
-                    onTap: () { setState(() => _activeSource = 'archive'); _fetchActiveSource(); },
-                  ),
+                  _VodPill(label: 'Free Classics', active: _activeSource == 'archive', onTap: () { setState(() => _activeSource = 'archive'); _fetchActiveSource(); }),
                   const SizedBox(width: 8),
-                  _VodPill(
-                    label: 'Tubi / Pluto / Plex Hub',
-                    active: _activeSource == 'deeplink',
-                    onTap: () { setState(() => _activeSource = 'deeplink'); _fetchActiveSource(); },
-                  ),
+                  _VodPill(label: 'Tubi / Pluto / Plex Hub', active: _activeSource == 'deeplink', onTap: () { setState(() => _activeSource = 'deeplink'); _fetchActiveSource(); }),
                   const SizedBox(width: 8),
-                  _VodPill(
-                    label: 'Xtream VOD',
-                    active: _activeSource == 'xtream',
-                    onTap: () { setState(() => _activeSource = 'xtream'); _fetchActiveSource(); },
-                  ),
+                  _VodPill(label: 'Xtream VOD', active: _activeSource == 'xtream', onTap: () { setState(() => _activeSource = 'xtream'); _fetchActiveSource(); }),
                   const Spacer(),
                   _VodPill(icon: Icons.search, label: _searchQuery.isEmpty ? 'Search' : _searchQuery, onTap: _openSearchDialog),
                   const SizedBox(width: 8),
@@ -461,84 +538,29 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
               ),
             ),
 
-            // Movies vs Series Toggle Row
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 2, 18, 10),
+              padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
               child: Row(
                 children: [
-                  _VodPill(
-                    icon: Icons.movie,
-                    label: 'Movies',
-                    active: _contentType == 'movie',
-                    onTap: () { setState(() => _contentType = 'movie'); _fetchActiveSource(); },
-                  ),
+                  _VodPill(icon: Icons.movie, label: 'Movies', active: _contentType == 'movie', onTap: () { setState(() => _contentType = 'movie'); _fetchActiveSource(); }),
                   const SizedBox(width: 8),
-                  _VodPill(
-                    icon: Icons.tv,
-                    label: 'Series',
-                    active: _contentType == 'series',
-                    onTap: () { setState(() => _contentType = 'series'); _fetchActiveSource(); },
-                  ),
+                  _VodPill(icon: Icons.tv, label: 'Series', active: _contentType == 'series', onTap: () { setState(() => _contentType = 'series'); _fetchActiveSource(); }),
                   const SizedBox(width: 14),
-                  Text(
-                    '${filtered.length} titles',
-                    style: const TextStyle(color: Colors.white54, fontSize: 13),
-                  ),
+                  Text('${filtered.length} titles', style: const TextStyle(color: Colors.white54, fontSize: 13)),
                 ],
               ),
             ),
 
-            // Body: Watch History Row + Poster Grid
             Expanded(
               child: CustomScrollView(
                 slivers: [
-                  if (_watchHistory.isNotEmpty && _searchQuery.isEmpty) ...[
-                    const SliverPadding(
-                      padding: EdgeInsets.fromLTRB(18, 4, 18, 8),
-                      sliver: SliverToBoxAdapter(
-                        child: Text('Continue Watching / Watch History', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
-                      ),
-                    ),
-                    SliverToBoxAdapter(
-                      child: SizedBox(
-                        height: 195,
-                        child: ListView.separated(
-                          padding: const EdgeInsets.symmetric(horizontal: 18),
-                          scrollDirection: Axis.horizontal,
-                          itemCount: _watchHistory.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 12),
-                          itemBuilder: (context, i) => SizedBox(
-                            width: 125,
-                            child: _PosterCard(item: _watchHistory[i], onTap: () => _openDetails(_watchHistory[i])),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SliverToBoxAdapter(child: SizedBox(height: 14)),
-                  ],
-
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
-                    sliver: SliverToBoxAdapter(
-                      child: Text(
-                        _activeSource == 'archive'
-                            ? 'Trending Free ${_contentType == "movie" ? "Movies" : "Classic TV"} (Instant Play)'
-                            : _activeSource == 'deeplink'
-                                ? 'Trending ${_contentType == "movie" ? "Movies" : "Series"} (Watch Free on Tubi, Pluto & Plex)'
-                                : 'Xtream ${_contentType == "movie" ? "Movies" : "Series"} Library',
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
-                      ),
-                    ),
-                  ),
+                  if (_watchHistory.isNotEmpty && _searchQuery.isEmpty)
+                    ..._buildHorizontalRow('Continue Watching', _watchHistory),
 
                   if (_isLoading)
-                    const SliverFillRemaining(
-                      child: Center(child: CircularProgressIndicator(color: Color(0xFFE50914))),
-                    )
+                    const SliverFillRemaining(child: Center(child: CircularProgressIndicator(color: Color(0xFFE50914))))
                   else if (_errorMsg != null)
-                    SliverFillRemaining(
-                      child: Center(child: Text(_errorMsg!, style: const TextStyle(color: Colors.redAccent))),
-                    )
+                    SliverFillRemaining(child: Center(child: Text(_errorMsg!, style: const TextStyle(color: Colors.redAccent))))
                   else if (filtered.isEmpty && _activeSource == 'xtream')
                     SliverFillRemaining(
                       child: Center(
@@ -552,7 +574,14 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
                         ),
                       ),
                     )
-                  else
+                  else ...[
+                    ..._buildHorizontalRow('Trending', trendingList, autofocusFirst: true),
+                    ..._buildHorizontalRow('Top IMDB', topImdbList.take(15).toList()),
+                    ..._buildHorizontalRow('Recently Added', recentlyAddedList.take(15).toList()),
+                    const SliverPadding(
+                      padding: EdgeInsets.fromLTRB(18, 14, 18, 8),
+                      sliver: SliverToBoxAdapter(child: Text('Others', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white))),
+                    ),
                     SliverPadding(
                       padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
                       sliver: SliverGrid(
@@ -563,15 +592,12 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
                           mainAxisSpacing: 12,
                         ),
                         delegate: SliverChildBuilderDelegate(
-                          (context, index) => _PosterCard(
-                            item: filtered[index],
-                            autofocus: index == 0,
-                            onTap: () => _openDetails(filtered[index]),
-                          ),
+                          (context, index) => _PosterCard(item: filtered[index], onTap: () => _openDetails(filtered[index])),
                           childCount: filtered.length,
                         ),
                       ),
                     ),
+                  ],
                 ],
               ),
             ),
@@ -582,9 +608,6 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
   }
 }
 
-// ============================================================================
-// NETFLIX-STYLE DETAILS SCREEN (Poster, Synopsis, Episode Picker, Deep-Links)
-// ============================================================================
 class _VodDetailsScreen extends StatefulWidget {
   final VodItem item;
   final bool useHardwareDecoding;
@@ -638,6 +661,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
             final ext = (ep['container_extension'] ?? 'mp4').toString();
             final title = (ep['title'] ?? 'Episode ${ep['episode_num']}').toString();
             parsed.add({
+              'id': 'ep_$id',
               'title': 'S$season • $title',
               'url': '$cleanServer/series/${widget.xtreamUser}/${widget.xtreamPass}/$id.$ext',
             });
@@ -652,7 +676,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
   Future<void> _playDirect() async {
     if (widget.item.sourceType == 'xtream') {
       widget.onPlayed();
-      _launchPlayer(widget.item.title, widget.item.streamUrl);
+      _launchPlayer(widget.item.id, widget.item.title, widget.item.streamUrl);
       return;
     }
 
@@ -679,7 +703,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
         widget.onPlayed();
         if (mounted) {
           setState(() { _resolving = false; _statusMsg = null; });
-          _launchPlayer(widget.item.title, playUrl);
+          _launchPlayer(widget.item.id, widget.item.title, playUrl);
         }
       } catch (e) {
         if (mounted) setState(() { _resolving = false; _statusMsg = 'Playback error: $e'; });
@@ -687,11 +711,12 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
     }
   }
 
-  void _launchPlayer(String title, String url) {
+  void _launchPlayer(String itemId, String title, String url) {
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => _VodPlayerScreen(
+          itemId: itemId,
           title: title,
           url: url,
           useHardwareDecoding: widget.useHardwareDecoding,
@@ -709,8 +734,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
             : 'https://watch.plex.tv/search?q=$encoded';
 
     widget.onPlayed();
-    final uri = Uri.parse(url);
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
+    await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
   }
 
   @override
@@ -724,7 +748,6 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Left: Poster
               ClipRRect(
                 borderRadius: BorderRadius.circular(14),
                 child: SizedBox(
@@ -736,8 +759,6 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
                 ),
               ),
               const SizedBox(width: 28),
-
-              // Right: Synopsis, Action Buttons & Episodes
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -759,12 +780,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
                       ],
                     ),
                     const SizedBox(height: 14),
-                    Text(
-                      item.synopsis.isEmpty ? 'No synopsis available.' : item.synopsis,
-                      maxLines: 5,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 15, color: Colors.white70, height: 1.45),
-                    ),
+                    Text(item.synopsis.isEmpty ? 'No synopsis available.' : item.synopsis, maxLines: 5, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, color: Colors.white70, height: 1.45)),
                     const SizedBox(height: 20),
 
                     if (item.sourceType == 'deeplink')
@@ -780,7 +796,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
                     else if (item.mediaType == 'movie' || item.sourceType == 'archive')
                       _VodPill(
                         icon: Icons.play_arrow,
-                        label: _resolving ? 'Loading Stream...' : 'Play Now in ZIVO',
+                        label: _resolving ? 'Loading Stream...' : 'Play / Resume in ZIVO',
                         active: true,
                         autofocus: true,
                         onTap: _resolving ? () {} : _playDirect,
@@ -803,11 +819,11 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
                             final ep = _episodes[i];
                             return _VodPill(
                               icon: Icons.play_circle_outline,
-                              label: ep['title'] ?? 'Episode',
+                              label: (ep['title'] ?? 'Episode').toString(),
                               autofocus: i == 0,
                               onTap: () {
                                 widget.onPlayed();
-                                _launchPlayer('${item.title} — ${ep['title']}', ep['url']!);
+                                _launchPlayer((ep['id'] ?? i).toString(), '${item.title} — ${ep['title']}', ep['url'].toString());
                               },
                             );
                           },
@@ -825,15 +841,19 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
   }
 }
 
-// ============================================================================
-// BUILT-IN VOD PLAYER (Play/Pause, Seek Forward/Back, Speed, Back)
-// ============================================================================
+// Built-in VOD Player with Auto-Resume Timestamp Saving
 class _VodPlayerScreen extends StatefulWidget {
+  final String itemId;
   final String title;
   final String url;
   final bool useHardwareDecoding;
 
-  const _VodPlayerScreen({required this.title, required this.url, required this.useHardwareDecoding});
+  const _VodPlayerScreen({
+    required this.itemId,
+    required this.title,
+    required this.url,
+    required this.useHardwareDecoding,
+  });
 
   @override
   State<_VodPlayerScreen> createState() => _VodPlayerScreenState();
@@ -845,14 +865,39 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
   bool _isPlaying = true;
   bool _showOverlay = true;
   Timer? _hideTimer;
+  Timer? _savePosTimer;
+  bool _didResume = false;
 
   @override
   void initState() {
     super.initState();
     _player = Player();
     _controller = VideoController(_player, configuration: VideoControllerConfiguration(enableHardwareAcceleration: widget.useHardwareDecoding));
-    _player.open(Media(widget.url));
+    _startWithResume();
     _resetTimer();
+  }
+
+  Future<void> _startWithResume() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedSec = prefs.getInt('$kVodProgressPrefix${widget.itemId}') ?? 0;
+
+    await _player.open(Media(widget.url));
+
+    if (savedSec > 10) {
+      _player.stream.duration.listen((dur) {
+        if (!_didResume && dur.inSeconds > savedSec + 5) {
+          _didResume = true;
+          _player.seek(Duration(seconds: savedSec));
+        }
+      });
+    }
+
+    _savePosTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
+      final pos = _player.state.position.inSeconds;
+      if (pos > 5) {
+        await prefs.setInt('$kVodProgressPrefix${widget.itemId}', pos);
+      }
+    });
   }
 
   void _resetTimer() {
@@ -866,6 +911,7 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
   @override
   void dispose() {
     _hideTimer?.cancel();
+    _savePosTimer?.cancel();
     _player.dispose();
     super.dispose();
   }
@@ -969,12 +1015,7 @@ class _PosterCardState extends State<_PosterCard> {
                 ),
                 Padding(
                   padding: const EdgeInsets.all(6),
-                  child: Text(
-                    widget.item.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                  ),
+                  child: Text(widget.item.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                 ),
               ],
             ),
@@ -991,8 +1032,16 @@ class _VodPill extends StatefulWidget {
   final VoidCallback onTap;
   final bool active;
   final bool autofocus;
+  final FocusNode? focusNode;
 
-  const _VodPill({this.icon, required this.label, required this.onTap, this.active = false, this.autofocus = false});
+  const _VodPill({
+    this.icon,
+    required this.label,
+    required this.onTap,
+    this.active = false,
+    this.autofocus = false,
+    this.focusNode,
+  });
 
   @override
   State<_VodPill> createState() => _VodPillState();
@@ -1007,6 +1056,7 @@ class _VodPillState extends State<_VodPill> {
       color: widget.active ? const Color(0xFFE50914) : const Color(0xFF232734),
       borderRadius: BorderRadius.circular(20),
       child: InkWell(
+        focusNode: widget.focusNode,
         autofocus: widget.autofocus,
         borderRadius: BorderRadius.circular(20),
         onFocusChange: (f) => setState(() => _focused = f),
@@ -1033,16 +1083,15 @@ class _VodPillState extends State<_VodPill> {
   }
 }
 
-// Curated starter catalog for Free Streaming Hub (Tubi / Pluto / Plex) when no TMDB key is set
 const List<VodItem> _curatedFreeMovies = [
-  VodItem(id: 'c1', title: 'The Terminator', posterUrl: '', synopsis: 'A cyborg assassin is sent back in time to 1984 to kill Sarah Connor.', year: '1984', rating: 'FREE HUB', mediaType: 'movie', sourceType: 'deeplink', streamUrl: ''),
-  VodItem(id: 'c2', title: 'Inception', posterUrl: '', synopsis: 'A thief who steals corporate secrets through dream-sharing technology.', year: '2010', rating: 'FREE HUB', mediaType: 'movie', sourceType: 'deeplink', streamUrl: ''),
-  VodItem(id: 'c3', title: 'The Fifth Element', posterUrl: '', synopsis: 'A cab driver unwittingly becomes the central figure in the search for a legendary cosmic weapon.', year: '1997', rating: 'FREE HUB', mediaType: 'movie', sourceType: 'deeplink', streamUrl: ''),
-  VodItem(id: 'c4', title: 'Interstellar', posterUrl: '', synopsis: 'A team of explorers travel through a wormhole in space in an attempt to ensure humanity\'s survival.', year: '2014', rating: 'FREE HUB', mediaType: 'movie', sourceType: 'deeplink', streamUrl: ''),
+  VodItem(id: 'c1', title: 'The Terminator', posterUrl: '', synopsis: 'A cyborg assassin is sent back in time to 1984 to kill Sarah Connor.', year: '1984', rating: '8.1', mediaType: 'movie', sourceType: 'deeplink', streamUrl: ''),
+  VodItem(id: 'c2', title: 'Inception', posterUrl: '', synopsis: 'A thief who steals corporate secrets through dream-sharing technology.', year: '2010', rating: '8.8', mediaType: 'movie', sourceType: 'deeplink', streamUrl: ''),
+  VodItem(id: 'c3', title: 'The Fifth Element', posterUrl: '', synopsis: 'A cab driver unwittingly becomes the central figure in the search for a legendary cosmic weapon.', year: '1997', rating: '7.6', mediaType: 'movie', sourceType: 'deeplink', streamUrl: ''),
+  VodItem(id: 'c4', title: 'Interstellar', posterUrl: '', synopsis: 'A team of explorers travel through a wormhole in space in an attempt to ensure humanity\'s survival.', year: '2014', rating: '8.7', mediaType: 'movie', sourceType: 'deeplink', streamUrl: ''),
 ];
 
 const List<VodItem> _curatedFreeSeries = [
-  VodItem(id: 's1', title: 'Hell\'s Kitchen', posterUrl: '', synopsis: 'Aspiring chefs compete in intense culinary challenges hosted by Gordon Ramsay.', year: '2005', rating: 'FREE HUB', mediaType: 'series', sourceType: 'deeplink', streamUrl: ''),
-  VodItem(id: 's2', title: 'Unsolved Mysteries', posterUrl: '', synopsis: 'Real cases of perplexing disappearances, shocking murders, and paranormal encounters.', year: '1987', rating: 'FREE HUB', mediaType: 'series', sourceType: 'deeplink', streamUrl: ''),
-  VodItem(id: 's3', title: 'Forensic Files', posterUrl: '', synopsis: 'How forensic science is used to solve violent crimes and mysterious accidents.', year: '1996', rating: 'FREE HUB', mediaType: 'series', sourceType: 'deeplink', streamUrl: ''),
+  VodItem(id: 's1', title: 'Hell\'s Kitchen', posterUrl: '', synopsis: 'Aspiring chefs compete in intense culinary challenges hosted by Gordon Ramsay.', year: '2005', rating: '7.1', mediaType: 'series', sourceType: 'deeplink', streamUrl: ''),
+  VodItem(id: 's2', title: 'Unsolved Mysteries', posterUrl: '', synopsis: 'Real cases of perplexing disappearances, shocking murders, and paranormal encounters.', year: '1987', rating: '8.2', mediaType: 'series', sourceType: 'deeplink', streamUrl: ''),
+  VodItem(id: 's3', title: 'Forensic Files', posterUrl: '', synopsis: 'How forensic science is used to solve violent crimes and mysterious accidents.', year: '1996', rating: '8.8', mediaType: 'series', sourceType: 'deeplink', streamUrl: ''),
 ];
