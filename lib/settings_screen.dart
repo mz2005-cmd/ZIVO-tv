@@ -105,6 +105,8 @@ class ZivoSettingsScreen extends StatefulWidget {
 
 class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
   String _selectedMenu = 'account';
+  final FocusNode _leftSidebarNode = FocusNode();
+  final FocusScopeNode _rightPaneScopeNode = FocusScopeNode();
 
   // Persisted settings
   String _appLanguage = 'System default';
@@ -187,6 +189,13 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     _hwDecoding = widget.useHardwareDecoding;
     _viewMode = widget.viewMode;
     _loadSettingsAndVersion();
+  }
+
+  @override
+  void dispose() {
+    _leftSidebarNode.dispose();
+    _rightPaneScopeNode.dispose();
+    super.dispose();
   }
 
   Future<void> _loadSettingsAndVersion() async {
@@ -641,34 +650,39 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
             Expanded(
               child: Row(
                 children: [
-                  Container(
-                    width: 320,
-                    color: const Color(0xFF0E1523),
-                    child: ListView(
-                      padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
-                      children: [
-                        _leftNavRow(id: 'account', icon: Icons.account_circle, label: 'Account & Subscription', autofocus: true, blockUp: true),
-                        _leftNavRow(id: 'playlists', icon: Icons.playlist_add, label: 'Playlists & Xtream Codes'),
-                        _leftNavRow(id: 'parental', icon: Icons.lock, label: 'Parental Controls (PIN)', subtitle: _parentalEnabled ? 'ON' : 'OFF'),
-                        _leftNavRow(id: 'appearance', icon: Icons.palette, label: 'Theme & Accent Color'),
-                        _leftNavRow(id: 'player', icon: Icons.play_circle_outline, label: 'Player & Buffer Settings'),
-                        _leftNavRow(id: 'content', icon: Icons.video_library, label: 'Content Settings'),
-                        _leftNavRow(id: 'audio', icon: Icons.audiotrack, label: 'Audio Settings'),
-                        _leftNavRow(id: 'backup', icon: Icons.backup, label: 'Backup & Restore'),
-                        _leftNavRow(id: 'language', icon: Icons.language, label: 'App Language', subtitle: _appLanguage),
-                        _leftNavRow(id: 'save_login', icon: Icons.login, label: 'Save Log In'),
-                        _leftNavRow(id: 'animations', icon: Icons.animation, label: 'App Animations'),
-                        _leftNavRow(id: 'datetime', icon: Icons.schedule, label: 'Date & Time', subtitle: _timeZone),
-                        const SizedBox(height: 8),
-                        _leftActionPill(id: 'update', icon: Icons.system_update, label: _updateAvailable ? 'App Update (New!)' : 'App Update & Version'),
-                        _leftActionPill(id: 'devices', icon: Icons.devices, label: 'My Devices'),
-                        _leftActionPill(id: 'diagnostic', icon: Icons.speed, label: 'Diagnostic & Speed Test'),
-                        const SizedBox(height: 6),
-                        _leftNavRow(id: 'clear_cache', icon: Icons.cached, label: 'Clear Cache'),
-                        _leftNavRow(id: 'clear_search', icon: Icons.history_toggle_off, label: 'Clear All Search History'),
-                        _leftNavRow(id: 'clear_data', icon: Icons.delete_sweep, label: 'Clear All User Data'),
-                        _leftNavRow(id: 'logout', icon: Icons.logout, label: 'Log Out', blockDown: true),
-                      ],
+                  Focus(
+                    focusNode: _leftSidebarNode,
+                    canRequestFocus: false,
+                    skipTraversal: true,
+                    child: Container(
+                      width: 320,
+                      color: const Color(0xFF0E1523),
+                      child: ListView(
+                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
+                        children: [
+                          _leftNavRow(id: 'account', icon: Icons.account_circle, label: 'Account & Subscription', autofocus: true, blockUp: true),
+                          _leftNavRow(id: 'playlists', icon: Icons.playlist_add, label: 'Playlists & Xtream Codes'),
+                          _leftNavRow(id: 'parental', icon: Icons.lock, label: 'Parental Controls (PIN)', subtitle: _parentalEnabled ? 'ON' : 'OFF'),
+                          _leftNavRow(id: 'appearance', icon: Icons.palette, label: 'Theme & Accent Color'),
+                          _leftNavRow(id: 'player', icon: Icons.play_circle_outline, label: 'Player & Buffer Settings'),
+                          _leftNavRow(id: 'content', icon: Icons.video_library, label: 'Content Settings'),
+                          _leftNavRow(id: 'audio', icon: Icons.audiotrack, label: 'Audio Settings'),
+                          _leftNavRow(id: 'backup', icon: Icons.backup, label: 'Backup & Restore'),
+                          _leftNavRow(id: 'language', icon: Icons.language, label: 'App Language', subtitle: _appLanguage),
+                          _leftNavRow(id: 'save_login', icon: Icons.login, label: 'Save Log In'),
+                          _leftNavRow(id: 'animations', icon: Icons.animation, label: 'App Animations'),
+                          _leftNavRow(id: 'datetime', icon: Icons.schedule, label: 'Date & Time', subtitle: _timeZone),
+                          const SizedBox(height: 8),
+                          _leftActionPill(id: 'update', icon: Icons.system_update, label: _updateAvailable ? 'App Update (New!)' : 'App Update & Version'),
+                          _leftActionPill(id: 'devices', icon: Icons.devices, label: 'My Devices'),
+                          _leftActionPill(id: 'diagnostic', icon: Icons.speed, label: 'Diagnostic & Speed Test'),
+                          const SizedBox(height: 6),
+                          _leftNavRow(id: 'clear_cache', icon: Icons.cached, label: 'Clear Cache'),
+                          _leftNavRow(id: 'clear_search', icon: Icons.history_toggle_off, label: 'Clear All Search History'),
+                          _leftNavRow(id: 'clear_data', icon: Icons.delete_sweep, label: 'Clear All User Data'),
+                          _leftNavRow(id: 'logout', icon: Icons.logout, label: 'Log Out', blockDown: true),
+                        ],
+                      ),
                     ),
                   ),
 
@@ -678,7 +692,24 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
                     child: Container(
                       color: const Color(0xFF121B2B),
                       padding: const EdgeInsets.all(24),
-                      child: _buildRightPane(),
+                      child: FocusScope(
+                        node: _rightPaneScopeNode,
+                        onKeyEvent: (node, event) {
+                          if (event is KeyDownEvent || event is KeyRepeatEvent) {
+                            if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+                              final movedLeft = FocusManager.instance.primaryFocus
+                                      ?.focusInDirection(TraversalDirection.left) ??
+                                  false;
+                              if (!movedLeft) {
+                                _leftSidebarNode.requestFocus();
+                              }
+                              return KeyEventResult.handled;
+                            }
+                          }
+                          return KeyEventResult.ignored;
+                        },
+                        child: _buildRightPane(),
+                      ),
                     ),
                   ),
                 ],
