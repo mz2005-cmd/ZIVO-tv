@@ -1,6 +1,8 @@
 import concurrent.futures
+import json
 import os
 import ssl
+import time
 import urllib.request
 
 # Each preset key maps to its iptv-org source URL
@@ -50,14 +52,16 @@ def parse_entries(text: str) -> list[tuple[str, str]]:
     return entries
 
 
-def check_url(url: str) -> str | None:
+def check_url(url: str) -> tuple[str, int] | None:
     try:
+        start = time.perf_counter()
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=TIMEOUT_SEC, context=ctx) as resp:
             if 200 <= resp.status < 400:
                 chunk = resp.read(256)
                 if chunk:
-                    return url
+                    latency_ms = int((time.perf_counter() - start) * 1000)
+                    return (url, latency_ms)
     except Exception:
         return None
     return None
@@ -87,21 +91,26 @@ def main() -> None:
             per_list_entries[key] = []
 
     print(f"Testing {len(unique_urls)} unique streams across all presets...")
-    working_urls: set[str] = set()
+    working_latencies: dict[str, int] = {}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         for result in pool.map(check_url, unique_urls):
             if result is not None:
-                working_urls.add(result)
+                url, ms = result
+                working_latencies[url] = ms
 
-    print(f"Total working unique streams: {len(working_urls)} / {len(unique_urls)}")
+    print(f"Total working unique streams: {len(working_latencies)} / {len(unique_urls)}")
     os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    # Save response times for normalize_groups.py to sort fastest streams first
+    with open(os.path.join(OUTPUT_DIR, "latencies.json"), "w", encoding="utf-8") as f:
+        json.dump(working_latencies, f)
 
     global_entries: list[tuple[str, str]] = []
     seen_global: set[str] = set()
 
     for key, entries in per_list_entries.items():
-        clean = [(extinf, url) for extinf, url in entries if url in working_urls]
+        clean = [(extinf, url) for extinf, url in entries if url in working_latencies]
         write_m3u(os.path.join(OUTPUT_DIR, f"{key}.m3u"), clean)
         print(f"Saved playlists/{key}.m3u ({len(clean)} working)")
         for extinf, url in clean:
