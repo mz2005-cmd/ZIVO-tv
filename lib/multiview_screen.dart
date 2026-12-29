@@ -1,15 +1,27 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 class ZivoMultiViewScreen extends StatefulWidget {
-  final List channels; // List of {'name': ..., 'url': ...}
+  final List initialChannels; // List of {'name', 'url', 'category'}
+  final Set<String> favoriteUrls;
+  final List playlists; // List of {'id', 'name', 'url'}
+  final String activePlaylistId;
   final bool useHardwareDecoding;
+  final String? startChannelUrl;
+  final String? startChannelName;
 
   const ZivoMultiViewScreen({
     super.key,
-    required this.channels,
+    required this.initialChannels,
+    required this.favoriteUrls,
+    required this.playlists,
+    required this.activePlaylistId,
     required this.useHardwareDecoding,
+    this.startChannelUrl,
+    this.startChannelName,
   });
 
   @override
@@ -22,11 +34,34 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
 
   final List<Player> _players = [];
   final List<VideoController> _controllers = [];
-  final List<int> _slotChannelIndexes = [0, 1, 2, 3];
+
+  // Per-slot active channel info: {'name': ..., 'url': ...}
+  final List _slotChannels = List.filled(4, null, growable: false);
+
+  // Picker state (persisted while inside Multi-View)
+  late String _pickerPlaylistId;
+  List _pickerChannels = [];
+  bool _pickerLoading = false;
+  String _pickerCategory = 'All';
+  String _pickerSearch = '';
+
+  static const List<String> _pickerCategories = [
+    'All',
+    'Favorites',
+    'Kids',
+    'Movies',
+    'Sports',
+    'News',
+    'Music',
+    'Entertainment',
+  ];
 
   @override
   void initState() {
     super.initState();
+    _pickerPlaylistId = widget.activePlaylistId;
+    _pickerChannels = List.from(widget.initialChannels);
+
     for (int i = 0; i < 4; i++) {
       final p = Player();
       final c = VideoController(
@@ -38,16 +73,27 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
       _players.add(p);
       _controllers.add(c);
     }
+
+    // Seed slots: put currently playing channel in Screen 1 if provided
+    if (widget.startChannelUrl != null && widget.startChannelUrl!.isNotEmpty) {
+      _slotChannels[0] = {'name': widget.startChannelName ?? 'Live TV', 'url': widget.startChannelUrl};
+    }
+    int fillIdx = 0;
+    for (int slot = 0; slot < 4; slot++) {
+      if (_slotChannels[slot] == null && widget.initialChannels.isNotEmpty) {
+        final ch = widget.initialChannels[fillIdx % widget.initialChannels.length];
+        _slotChannels[slot] = {'name': ch['name'], 'url': ch['url']};
+        fillIdx++;
+      }
+    }
+
     _startActiveSlots();
   }
 
   Future<void> _startActiveSlots() async {
-    if (widget.channels.isEmpty) return;
     for (int i = 0; i < 4; i++) {
-      if (i < _screenCount) {
-        final chIdx = _slotChannelIndexes[i] % widget.channels.length;
-        final url = widget.channels[chIdx]['url'] as String;
-        await _players[i].open(Media(url));
+      if (i < _screenCount && _slotChannels[i] != null) {
+        await _players[i].open(Media(_slotChannels[i]['url'].toString()));
         await _players[i].setVolume(i == _activeAudioSlot ? 100.0 : 0.0);
       } else {
         await _players[i].stop();
@@ -62,47 +108,188 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
     }
   }
 
+  String _mapCategory(String rawGroup) {
+    final g = rawGroup.toLowerCase();
+    if (g.contains('kid') || g.contains('animation') || g.contains('cartoon')) return 'Kids';
+    if (g.contains('movie') || g.contains('cinema') || g.contains('film') || g.contains('vod')) return 'Movies';
+    if (g.contains('sport') || g.contains('cricket') || g.contains('football')) return 'Sports';
+    if (g.contains('news')) return 'News';
+    if (g.contains('music')) return 'Music';
+    return 'Entertainment';
+  }
+
+  List _parseQuickM3u(String body) {
+    final result = [];
+    final groupRegex = RegExp(r'group-title="([^"]*)"');
+    String? name;
+    String cat = 'Entertainment';
+    for (final raw in body.split('\n')) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      if (line.startsWith('#EXTINF')) {
+        cat = _mapCategory(groupRegex.firstMatch(line)?.group(1) ?? '');
+        final idx = line.lastIndexOf(',');
+        name = idx != -1 ? line.substring(idx + 1).trim() : 'Channel';
+      } else if (!line.startsWith('#') && name != null) {
+        result.add({'name': name, 'url': line, 'category': cat});
+        name = null;
+      }
+    }
+    return result;
+  }
+
+  Future<void> _loadPlaylistForPicker(Map pl, StateSetter setDialogState) async {
+    setDialogState(() {
+      _pickerPlaylistId = pl['id'].toString();
+      _pickerLoading = true;
+    });
+    try {
+      final res = await http.get(Uri.parse(pl['url'].toString())).timeout(const Duration(seconds: 25));
+      if (res.statusCode == 200) {
+        final parsed = _parseQuickM3u(res.body);
+        setDialogState(() {
+          _pickerChannels = parsed;
+          _pickerLoading = false;
+        });
+        return;
+      }
+    } catch (_) {}
+    setDialogState(() => _pickerLoading = false);
+  }
+
   void _openChannelPickerForSlot(int slot) {
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1A1A20),
-        title: Text('Select Channel for Screen ${slot + 1}'),
-        content: SizedBox(
-          width: 400,
-          height: 360,
-          child: ListView.separated(
-            itemCount: widget.channels.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 6),
-            itemBuilder: (context, index) {
-              final ch = widget.channels[index];
-              final isSelected = _slotChannelIndexes[slot] == index;
-              return Material(
-                color: isSelected ? const Color(0xFFE50914) : const Color(0xFF26262E),
-                borderRadius: BorderRadius.circular(8),
-                child: InkWell(
-                  autofocus: index == 0,
-                  borderRadius: BorderRadius.circular(8),
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final q = _pickerSearch.trim().toLowerCase();
+          final filtered = _pickerChannels.where((ch) {
+            final name = ch['name'].toString();
+            final url = ch['url'].toString();
+            final cat = (ch['category'] ?? 'Entertainment').toString();
+            if (_pickerCategory == 'Favorites' && !widget.favoriteUrls.contains(url)) return false;
+            if (_pickerCategory != 'All' && _pickerCategory != 'Favorites' && cat != _pickerCategory) return false;
+            if (q.isNotEmpty && !name.toLowerCase().contains(q)) return false;
+            return true;
+          }).toList();
+
+          return AlertDialog(
+            backgroundColor: const Color(0xFF141822),
+            title: Row(
+              children: [
+                Text('Screen ${slot + 1} — Pick Channel', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                const Spacer(),
+                _mvBtn(
+                  icon: Icons.search,
+                  label: _pickerSearch.isEmpty ? 'Search' : 'Search: $_pickerSearch',
+                  active: _pickerSearch.isNotEmpty,
                   onTap: () async {
-                    Navigator.pop(ctx);
-                    setState(() => _slotChannelIndexes[slot] = index);
-                    await _players[slot].open(Media(ch['url'] as String));
-                    await _players[slot].setVolume(slot == _activeAudioSlot ? 100.0 : 0.0);
+                    final ctrl = TextEditingController(text: _pickerSearch);
+                    final val = await showDialog<String>(
+                      context: context,
+                      builder: (sCtx) => AlertDialog(
+                        backgroundColor: const Color(0xFF1B2232),
+                        title: const Text('Search Multi-View Channels'),
+                        content: TextField(
+                          controller: ctrl,
+                          autofocus: true,
+                          onSubmitted: (v) => Navigator.pop(sCtx, v.trim()),
+                          decoration: const InputDecoration(hintText: 'Channel name...', filled: true, fillColor: Color(0xFF0E131D)),
+                        ),
+                        actions: [
+                          _mvBtn(label: 'Clear', onTap: () => Navigator.pop(sCtx, '')),
+                          const SizedBox(width: 8),
+                          _mvBtn(label: 'Search', active: true, onTap: () => Navigator.pop(sCtx, ctrl.text.trim())),
+                        ],
+                      ),
+                    );
+                    if (val != null) setDialogState(() => _pickerSearch = val);
                   },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    child: Text(
-                      ch['name'] as String,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 660,
+              height: 430,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Row 1: Playlists / Regions (English, Urdu, Countries, Xtream, etc.)
+                  SizedBox(
+                    height: 36,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: widget.playlists.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 6),
+                      itemBuilder: (context, i) {
+                        final pl = widget.playlists[i] as Map;
+                        final isSelected = pl['id'].toString() == _pickerPlaylistId;
+                        return _mvBtn(
+                          label: pl['name'].toString(),
+                          active: isSelected,
+                          onTap: () => _loadPlaylistForPicker(pl, setDialogState),
+                        );
+                      },
                     ),
                   ),
-                ),
-              );
-            },
-          ),
-        ),
+                  const SizedBox(height: 8),
+
+                  // Row 2: Categories (All, Favorites, Kids, Movies, Sports, News, Music, Entertainment)
+                  SizedBox(
+                    height: 36,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _pickerCategories.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 6),
+                      itemBuilder: (context, i) {
+                        final cat = _pickerCategories[i];
+                        return _mvBtn(
+                          icon: cat == 'Favorites' ? Icons.star : null,
+                          label: cat,
+                          active: _pickerCategory == cat,
+                          onTap: () => setDialogState(() => _pickerCategory = cat),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Channel Results List
+                  Expanded(
+                    child: _pickerLoading
+                        ? const Center(child: CircularProgressIndicator(color: Color(0xFFE50914)))
+                        : filtered.isEmpty
+                            ? const Center(child: Text('No channels match this filter.', style: TextStyle(color: Colors.white60)))
+                            : ListView.separated(
+                                itemCount: filtered.length > 300 ? 300 : filtered.length,
+                                separatorBuilder: (_, __) => const SizedBox(height: 5),
+                                itemBuilder: (context, index) {
+                                  final ch = filtered[index];
+                                  final url = ch['url'].toString();
+                                  final isCurrent = _slotChannels[slot]?['url'] == url;
+                                  final isFav = widget.favoriteUrls.contains(url);
+                                  return _PickerChannelRow(
+                                    name: ch['name'].toString(),
+                                    category: (ch['category'] ?? '').toString(),
+                                    isCurrent: isCurrent,
+                                    isFav: isFav,
+                                    autofocus: index == 0,
+                                    blockDown: index == (filtered.length > 300 ? 299 : filtered.length - 1),
+                                    onTap: () async {
+                                      Navigator.pop(ctx);
+                                      setState(() => _slotChannels[slot] = {'name': ch['name'], 'url': url});
+                                      await _players[slot].open(Media(url));
+                                      await _players[slot].setVolume(slot == _activeAudioSlot ? 100.0 : 0.0);
+                                    },
+                                  );
+                                },
+                              ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -117,77 +304,62 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
 
   Widget _buildTile(int slot) {
     final isAudioActive = _activeAudioSlot == slot;
-    final chName = widget.channels.isNotEmpty
-        ? widget.channels[_slotChannelIndexes[slot] % widget.channels.length]['name'] as String
-        : 'Empty';
+    final chName = _slotChannels[slot]?['name']?.toString() ?? 'Empty';
 
     return Expanded(
       child: Padding(
         padding: const EdgeInsets.all(4),
-        child: Material(
-          color: Colors.black,
-          borderRadius: BorderRadius.circular(10),
-          child: InkWell(
-            autofocus: slot == 0,
-            borderRadius: BorderRadius.circular(10),
-            onTap: () => _selectAudioSlot(slot),
-            onLongPress: () => _openChannelPickerForSlot(slot),
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: isAudioActive ? const Color(0xFFE50914) : Colors.white24,
-                  width: isAudioActive ? 3 : 1.5,
+        child: _MultiViewTileCard(
+          autofocus: slot == 0,
+          isAudioActive: isAudioActive,
+          onTap: () {
+            if (isAudioActive) {
+              _openChannelPickerForSlot(slot);
+            } else {
+              _selectAudioSlot(slot);
+            }
+          },
+          onLongPress: () => _openChannelPickerForSlot(slot),
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Video(controller: _controllers[slot], controls: NoVideoControls),
                 ),
               ),
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Video(controller: _controllers[slot], controls: NoVideoControls),
-                    ),
-                  ),
-                  Positioned(
-                    top: 8,
-                    left: 8,
-                    right: 8,
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(color: const Color(0xAA000000), borderRadius: BorderRadius.circular(6)),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(isAudioActive ? Icons.volume_up : Icons.volume_off, size: 14, color: isAudioActive ? const Color(0xFF00E676) : Colors.white54),
-                              const SizedBox(width: 6),
-                              ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 160),
-                                child: Text(chName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                              ),
-                            ],
+              Positioned(
+                top: 8,
+                left: 8,
+                right: 8,
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(color: const Color(0xBB000000), borderRadius: BorderRadius.circular(6)),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(isAudioActive ? Icons.volume_up : Icons.volume_off, size: 14, color: isAudioActive ? const Color(0xFF00E676) : Colors.white54),
+                          const SizedBox(width: 6),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 190),
+                            child: Text('S${slot + 1}: $chName', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                           ),
-                        ),
-                        const Spacer(),
-                        Material(
-                          color: const Color(0xAA000000),
-                          borderRadius: BorderRadius.circular(6),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(6),
-                            onTap: () => _openChannelPickerForSlot(slot),
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              child: Text('Swap', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF29B6F6))),
-                            ),
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                    const Spacer(),
+                    if (isAudioActive)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(color: const Color(0xCC0091EA), borderRadius: BorderRadius.circular(6)),
+                        child: const Text('Click again to Swap', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white)),
+                      ),
+                  ],
+                ),
               ),
-            ),
+            ],
           ),
         ),
       ),
@@ -203,14 +375,14 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
           children: [
             // Top Controls
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               color: const Color(0xFF14141A),
               child: Row(
                 children: [
                   _mvBtn(icon: Icons.arrow_back, label: 'Back', onTap: () => Navigator.pop(context)),
+                  const SizedBox(width: 10),
+                  const Text('Multi-View', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
                   const SizedBox(width: 14),
-                  const Text('ZIVO Multi-View', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900)),
-                  const SizedBox(width: 18),
                   _mvBtn(
                     label: '2 Screens',
                     active: _screenCount == 2,
@@ -222,17 +394,24 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
                       _startActiveSlots();
                     },
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   _mvBtn(
-                    label: '4 Screens (2×2)',
+                    label: '4 Screens',
                     active: _screenCount == 4,
                     onTap: () {
                       setState(() => _screenCount = 4);
                       _startActiveSlots();
                     },
                   ),
+                  const SizedBox(width: 12),
+                  _mvBtn(
+                    icon: Icons.swap_horiz,
+                    label: 'Swap Screen ${_activeAudioSlot + 1}',
+                    active: true,
+                    onTap: () => _openChannelPickerForSlot(_activeAudioSlot),
+                  ),
                   const Spacer(),
-                  const Text('Click tile: Audio  •  Hold Select / Swap: Change Channel', style: TextStyle(fontSize: 12, color: Colors.white54)),
+                  const Text('1st Click: Audio  •  2nd Click: Swap Channel', style: TextStyle(fontSize: 12, color: Colors.white54)),
                 ],
               ),
             ),
@@ -255,20 +434,166 @@ class _ZivoMultiViewScreenState extends State<ZivoMultiViewScreen> {
   }
 
   Widget _mvBtn({IconData? icon, required String label, required VoidCallback onTap, bool active = false}) {
+    return _MvFocusButton(icon: icon, label: label, onTap: onTap, active: active);
+  }
+}
+
+class _MultiViewTileCard extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
+  final bool isAudioActive;
+  final bool autofocus;
+
+  const _MultiViewTileCard({
+    required this.child,
+    required this.onTap,
+    required this.onLongPress,
+    required this.isAudioActive,
+    this.autofocus = false,
+  });
+
+  @override
+  State<_MultiViewTileCard> createState() => _MultiViewTileCardState();
+}
+
+class _MultiViewTileCardState extends State<_MultiViewTileCard> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final borderColor = _focused
+        ? Colors.white
+        : (widget.isAudioActive ? const Color(0xFFE50914) : Colors.white24);
+
     return Material(
-      color: active ? const Color(0xFFE50914) : const Color(0xFF26262E),
+      color: Colors.black,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        autofocus: widget.autofocus,
+        borderRadius: BorderRadius.circular(10),
+        onFocusChange: (f) => setState(() => _focused = f),
+        onTap: widget.onTap,
+        onLongPress: widget.onLongPress,
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: borderColor, width: _focused ? 3.5 : (widget.isAudioActive ? 2.5 : 1.5)),
+          ),
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+class _MvFocusButton extends StatefulWidget {
+  final IconData? icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool active;
+
+  const _MvFocusButton({this.icon, required this.label, required this.onTap, this.active = false});
+
+  @override
+  State<_MvFocusButton> createState() => _MvFocusButtonState();
+}
+
+class _MvFocusButtonState extends State<_MvFocusButton> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: widget.active ? const Color(0xFFE50914) : const Color(0xFF26262E),
       borderRadius: BorderRadius.circular(18),
       child: InkWell(
         borderRadius: BorderRadius.circular(18),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        onFocusChange: (f) => setState(() => _focused = f),
+        onTap: widget.onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: _focused ? Colors.white : Colors.transparent, width: 2),
+          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (icon != null) ...[Icon(icon, size: 16), const SizedBox(width: 6)],
-              Text(label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+              if (widget.icon != null) ...[Icon(widget.icon, size: 15, color: Colors.white), const SizedBox(width: 5)],
+              Text(widget.label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white)),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PickerChannelRow extends StatefulWidget {
+  final String name;
+  final String category;
+  final bool isCurrent;
+  final bool isFav;
+  final bool autofocus;
+  final bool blockDown;
+  final VoidCallback onTap;
+
+  const _PickerChannelRow({
+    required this.name,
+    required this.category,
+    required this.isCurrent,
+    required this.isFav,
+    required this.onTap,
+    this.autofocus = false,
+    this.blockDown = false,
+  });
+
+  @override
+  State<_PickerChannelRow> createState() => _PickerChannelRowState();
+}
+
+class _PickerChannelRowState extends State<_PickerChannelRow> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (node, event) {
+        if (widget.blockDown && (event is KeyDownEvent || event is KeyRepeatEvent) && event.logicalKey == LogicalKeyboardKey.arrowDown) {
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Material(
+        color: widget.isCurrent ? const Color(0xFFE50914) : const Color(0xFF222736),
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          autofocus: widget.autofocus,
+          borderRadius: BorderRadius.circular(8),
+          onFocusChange: (f) => setState(() => _focused = f),
+          onTap: widget.onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: _focused ? Colors.white : Colors.transparent, width: 2.5),
+            ),
+            child: Row(
+              children: [
+                Expanded(child: Text(widget.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold))),
+                if (widget.category.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Text(widget.category, style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                ],
+                if (widget.isFav) ...[
+                  const SizedBox(width: 8),
+                  const Icon(Icons.star, size: 15, color: Color(0xFFFFB300)),
+                ],
+              ],
+            ),
           ),
         ),
       ),
