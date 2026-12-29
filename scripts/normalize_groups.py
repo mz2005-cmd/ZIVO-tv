@@ -1,4 +1,5 @@
 import glob
+import json
 import os
 import re
 
@@ -7,6 +8,17 @@ COUNTRY_ATTR_RE = re.compile(r'tvg-country="([^"]*)"')
 ID_COUNTRY_RE = re.compile(r'tvg-id="[^"]*\.([a-zA-Z]{2})(?:@|")')
 
 RES_RANK = {"4K": 0, "1080p": 1, "HD": 2, "SD": 3, "Auto": 4}
+
+
+def load_latencies() -> dict[str, int]:
+    for path in ("playlists/latencies.json", "docs/playlists/latencies.json"):
+        if os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                return {}
+    return {}
 
 
 def infer_country(name: str, group: str, fallback: str) -> str:
@@ -87,7 +99,7 @@ def set_group_title(extinf: str, new_group: str) -> str:
     return extinf.replace(",", f' group-title="{new_group}",', 1)
 
 
-def normalize_m3u(filepath: str) -> None:
+def normalize_m3u(filepath: str, latencies: dict[str, int]) -> None:
     with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
         lines = [line.rstrip("\r\n") for line in f]
 
@@ -137,7 +149,10 @@ def normalize_m3u(filepath: str) -> None:
             language = infer_language(name, raw_group_str, country)
             category = map_category(raw_group_str)
             res = infer_resolution(name)
-            sort_key = (RES_RANK.get(res, 4), name.lower())
+            latency_ms = latencies.get(line, 9999)
+
+            # Sort order: Resolution -> Fastest Response (ms) -> Title (A-Z)
+            sort_key = (RES_RANK.get(res, 4), latency_ms, name.lower())
 
             # 1. Generic & preset top-level lists
             if res == "4K":
@@ -158,7 +173,7 @@ def normalize_m3u(filepath: str) -> None:
             if country in ("PK", "IN"):
                 top_buckets["★ All Pakistan/India"].append((sort_key, set_group_title(current_extinf, "★ All Pakistan/India"), extra_lines, line))
 
-            # 2. Consolidated Country | Category group (sorted by Resolution -> Title)
+            # 2. Consolidated Country | Category group
             country_group = f"{country} | {category}"
             country_entries.append(
                 (country_group, sort_key, set_group_title(current_extinf, country_group), extra_lines, line)
@@ -189,7 +204,9 @@ def normalize_m3u(filepath: str) -> None:
 
 
 if __name__ == "__main__":
+    latencies = load_latencies()
+    print(f"Loaded {len(latencies)} stream latency measurements.")
     for m3u_file in glob.glob("playlists/*.m3u") + glob.glob("docs/playlists/*.m3u"):
         if os.path.isfile(m3u_file):
-            normalize_m3u(m3u_file)
+            normalize_m3u(m3u_file, latencies)
             print(f"Normalized: {m3u_file}")
