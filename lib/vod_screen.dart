@@ -201,7 +201,7 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
     if (raw == null || raw.isEmpty) return [];
     try {
       final list = jsonDecode(raw) as List<dynamic>;
-      return list.whereType>().map(VodItem.fromJson).toList();
+      return list.whereType().map((e) => VodItem.fromJson(Map<String, dynamic>.from(e))).toList();
     } catch (_) {
       return [];
     }
@@ -1162,7 +1162,7 @@ class _ZivoVodPlayerScreenState extends State<ZivoVodPlayerScreen> {
     final queryCtrl = TextEditingController(
       text: _currentTitle.replaceAll(RegExp(r'\(\d{4}\)'), '').trim(),
     );
-    List> results = [];
+    List<dynamic> results = [];
     bool searching = false;
 
     await showDialog(
