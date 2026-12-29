@@ -39,6 +39,8 @@ void main() {
   runApp(const ZivoApp());
 }
 
+final GlobalKey<NavigatorState> kZivoNavKey = GlobalKey<NavigatorState>();
+
 class ZivoApp extends StatelessWidget {
   const ZivoApp({super.key});
 
@@ -47,20 +49,29 @@ class ZivoApp extends StatelessWidget {
     return Shortcuts(
       shortcuts: <LogicalKeySet, Intent>{
         LogicalKeySet(LogicalKeyboardKey.select): const ActivateIntent(),
+        LogicalKeySet(LogicalKeyboardKey.gameButtonA): const ActivateIntent(),
       },
-      child: MaterialApp(
-        title: 'ZIVO',
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData(
-          brightness: Brightness.dark,
-          scaffoldBackgroundColor: const Color(0xFF101014),
-          colorScheme: const ColorScheme.dark(
-            primary: Color(0xFFE50914),
-            secondary: Color(0xFFFF7A00),
+      child: CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.gameButtonB): () {
+            kZivoNavKey.currentState?.maybePop();
+          },
+        },
+        child: MaterialApp(
+          navigatorKey: kZivoNavKey,
+          title: 'ZIVO',
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(
+            brightness: Brightness.dark,
+            scaffoldBackgroundColor: const Color(0xFF101014),
+            colorScheme: const ColorScheme.dark(
+              primary: Color(0xFFE50914),
+              secondary: Color(0xFFFF7A00),
+            ),
+            useMaterial3: true,
           ),
-          useMaterial3: true,
+          home: const HomeScreen(),
         ),
-        home: const HomeScreen(),
       ),
     );
   }
@@ -1811,7 +1822,7 @@ class _HomeScreenState extends State<HomeScreen> {
         onKeyEvent: (node, event) {
           if (event is KeyDownEvent || event is KeyRepeatEvent) {
             final key = event.logicalKey;
-            if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) return KeyEventResult.ignored;
+            if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.gameButtonB) return KeyEventResult.ignored;
 
             if (_showMiniGuide) {
               if (key == LogicalKeyboardKey.arrowRight) {
@@ -2019,7 +2030,6 @@ class _HomeScreenState extends State<HomeScreen> {
       padding: const EdgeInsets.only(bottom: 6),
       child: TvFocusableCard(
         enableScale: _enableAnimations,
-        blockUp: index == 0,
         blockDown: index == orderedList.length - 1,
         focusNode: isPlaying ? _activeChannelFocusNode : null,
         autofocus: _playingChannel == null && index == 0,
