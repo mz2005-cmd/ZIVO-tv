@@ -567,8 +567,99 @@ class _HomeScreenState extends State<HomeScreen> {
       _errorMessage = null;
     });
 
+    const headers = {
+      'User-Agent': 'IPTVSmartersPlayer',
+      'Accept': '*/*',
+    };
+
     try {
-      final response = await http.get(Uri.parse(_activePlaylist.url)).timeout(const Duration(seconds: 35));
+      final url = _activePlaylist.url;
+
+      // Auto-upgrade Xtream get.php URLs to lightweight player_api.php JSON (like iMPlayer)
+      if (url.contains('/get.php?')) {
+        final uri = Uri.parse(url);
+        final user = uri.queryParameters['username'] ?? '';
+        final pass = uri.queryParameters['password'] ?? '';
+        final base = url.split('/get.php').first;
+
+        if (user.isNotEmpty && pass.isNotEmpty) {
+          final u = Uri.encodeComponent(user);
+          final p = Uri.encodeComponent(pass);
+
+          final results = await Future.wait([
+            http
+                .get(Uri.parse('$base/player_api.php?username=$u&password=$p&action=get_live_categories'), headers: headers)
+                .timeout(const Duration(seconds: 30)),
+            http
+                .get(Uri.parse('$base/player_api.php?username=$u&password=$p&action=get_live_streams'), headers: headers)
+                .timeout(const Duration(seconds: 45)),
+          ]);
+
+          final catRes = results[0];
+          final streamRes = results[1];
+
+          if (streamRes.statusCode != 200) {
+            throw Exception('Xtream Live HTTP ${streamRes.statusCode}');
+          }
+
+          final catNames = {};
+          if (catRes.statusCode == 200) {
+            final rawCats = jsonDecode(catRes.body);
+            if (rawCats is List) {
+              for (final c in rawCats) {
+                if (c is Map) {
+                  catNames[(c['category_id'] ?? '').toString()] =
+                      (c['category_name'] ?? '').toString().toLowerCase();
+                }
+              }
+            }
+          }
+
+          final rawStreams = jsonDecode(streamRes.body);
+          if (rawStreams is! List) {
+            throw Exception('Unexpected response from Xtream server.');
+          }
+
+          final parsed = <TvChannel>[];
+          for (final s in rawStreams) {
+            if (s is! Map) continue;
+            final streamId = (s['stream_id'] ?? '').toString();
+            if (streamId.isEmpty) continue;
+
+            final name = (s['name'] ?? 'Unknown Channel').toString();
+            final logo = (s['stream_icon'] ?? '').toString();
+            final catId = (s['category_id'] ?? '').toString();
+            final rawGroup = (catNames[catId] ?? '').toString();
+
+            parsed.add(
+              TvChannel(
+                name: name,
+                url: '$base/live/$u/$p/$streamId.ts',
+                logo: logo,
+                category: _mapGroupToCategory(rawGroup),
+                countryCode: 'XTREAM',
+                advertisedQuality: name.contains('4K')
+                    ? '4K'
+                    : (name.contains('FHD') || name.contains('1080'))
+                        ? '1080p'
+                        : 'HD',
+              ),
+            );
+          }
+
+          if (!mounted) return;
+          setState(() {
+            _allChannels = parsed;
+            _isLoading = false;
+          });
+          return;
+        }
+      }
+
+      // Standard M3U playlist loader (Presets & Custom M3U)
+      final response = await http
+          .get(Uri.parse(url), headers: headers)
+          .timeout(const Duration(seconds: 45));
       if (response.statusCode != 200) throw Exception('HTTP ${response.statusCode}');
       final parsed = await compute(parseM3uPlaylist, response.body);
       if (!mounted) return;
@@ -579,7 +670,7 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _errorMessage = 'Could not load "${_activePlaylist.name}". Check your internet or playlist URL in Settings.';
+        _errorMessage = 'Could not load "${_activePlaylist.name}": $e';
         _isLoading = false;
       });
     }
