@@ -23,7 +23,10 @@ jobs:
       - name: 3. Scan streams and build clean M3U playlists
         run: python scripts/check_streams.py
 
-      - name: 4. Commit updated clean playlists (without triggering APK rebuild)
+      - name: 4. Normalize M3U group presets (4K, 1080p, Sports + Country)
+        run: python scripts/normalize_groups.py
+
+      - name: 5. Commit updated clean playlists (without triggering APK rebuild)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
