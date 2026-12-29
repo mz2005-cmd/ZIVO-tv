@@ -7,18 +7,17 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 const String kVodHistoryKey = 'zivo_vod_history_v1';
+const String kVodWatchlistKey = 'zivo_vod_watchlist_v1';
 const String kVodProgressPrefix = 'zivo_vod_pos_';
+const String kVodDurationPrefix = 'zivo_vod_dur_';
 const String kTmdbApiKeyPref = 'zivo_tmdb_api_key';
 const String kXtreamVodServerPref = 'zivo_xtream_vod_server';
 const String kXtreamVodUserPref = 'zivo_xtream_vod_user';
 const String kXtreamVodPassPref = 'zivo_xtream_vod_pass';
-
-const Map<String, String> kXtreamHeaders = {
-  'User-Agent': 'IPTVSmartersPlayer',
-  'Accept': '*/*',
-};
+const String kVodUserAgentPref = 'zivo_user_agent';
 
 class VodCategory {
   final String id;
@@ -32,12 +31,18 @@ class VodEpisode {
   final String season;
   final String title;
   final String url;
+  final String thumbUrl;
+  final String plot;
+  final String duration;
 
   const VodEpisode({
     required this.id,
     required this.season,
     required this.title,
     required this.url,
+    this.thumbUrl = '',
+    this.plot = '',
+    this.duration = '',
   });
 }
 
@@ -126,14 +131,21 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
   List<VodItem> _items = [];
   List<VodCategory> _categories = [];
   List<VodItem> _watchHistory = [];
+  List<VodItem> _watchlist = [];
 
   String _tmdbKey = '';
   String _xtreamServer = '';
   String _xtreamUser = '';
   String _xtreamPass = '';
+  String _userAgent = 'IPTVSmartersPlayer';
 
   bool get _hasXtream =>
       _xtreamServer.isNotEmpty && _xtreamUser.isNotEmpty && _xtreamPass.isNotEmpty;
+
+  Map<String, String> get _headers => {
+        'User-Agent': _userAgent.isEmpty ? 'IPTVSmartersPlayer' : _userAgent,
+        'Accept': '*/*',
+      };
 
   @override
   void initState() {
@@ -144,13 +156,15 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
 
   Future<void> _loadPrefsAndFetch() async {
     final prefs = await SharedPreferences.getInstance();
-    final rawHist = prefs.getString(kVodHistoryKey);
-    List<VodItem> hist = [];
-    if (rawHist != null && rawHist.isNotEmpty) {
+    List<VodItem> parseSaved(String key) {
+      final raw = prefs.getString(key);
+      if (raw == null || raw.isEmpty) return [];
       try {
-        final decoded = jsonDecode(rawHist) as List<dynamic>;
-        hist = decoded.map((e) => VodItem.fromJson(e as Map<String, dynamic>)).toList();
-      } catch (_) {}
+        final decoded = jsonDecode(raw) as List<dynamic>;
+        return decoded.map((e) => VodItem.fromJson(e as Map<String, dynamic>)).toList();
+      } catch (_) {
+        return [];
+      }
     }
 
     final srv = prefs.getString(kXtreamVodServerPref) ?? '';
@@ -159,12 +173,13 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
 
     if (!mounted) return;
     setState(() {
-      _watchHistory = hist;
+      _watchHistory = parseSaved(kVodHistoryKey);
+      _watchlist = parseSaved(kVodWatchlistKey);
       _tmdbKey = prefs.getString(kTmdbApiKeyPref) ?? '';
       _xtreamServer = srv;
       _xtreamUser = usr;
       _xtreamPass = pwd;
-      // Auto-select Xtream VOD whenever configured in Settings
+      _userAgent = prefs.getString(kVodUserAgentPref) ?? 'IPTVSmartersPlayer';
       _activeSource = (srv.isNotEmpty && usr.isNotEmpty && pwd.isNotEmpty) ? 'xtream' : 'archive';
     });
 
@@ -179,6 +194,29 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
       if (_watchHistory.length > 30) _watchHistory = _watchHistory.sublist(0, 30);
     });
     await prefs.setString(kVodHistoryKey, jsonEncode(_watchHistory.map((e) => e.toJson()).toList()));
+  }
+
+  Future<void> _removeFromHistory(VodItem item) async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _watchHistory.removeWhere((x) => x.id == item.id && x.sourceType == item.sourceType);
+    });
+    await prefs.setString(kVodHistoryKey, jsonEncode(_watchHistory.map((e) => e.toJson()).toList()));
+    await prefs.remove('$kVodProgressPrefix${item.id}');
+    await prefs.remove('$kVodDurationPrefix${item.id}');
+  }
+
+  Future<void> _toggleWatchlist(VodItem item) async {
+    final prefs = await SharedPreferences.getInstance();
+    final exists = _watchlist.any((x) => x.id == item.id && x.sourceType == item.sourceType);
+    setState(() {
+      if (exists) {
+        _watchlist.removeWhere((x) => x.id == item.id && x.sourceType == item.sourceType);
+      } else {
+        _watchlist.insert(0, item);
+      }
+    });
+    await prefs.setString(kVodWatchlistKey, jsonEncode(_watchlist.map((e) => e.toJson()).toList()));
   }
 
   Future<void> _fetchActiveSource() async {
@@ -225,13 +263,12 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
     final catAction = _contentType == 'movie' ? 'get_vod_categories' : 'get_series_categories';
     final streamAction = _contentType == 'movie' ? 'get_vod_streams' : 'get_series';
 
-    // Fetch categories and full catalog concurrently
     final catUri = Uri.parse('$cleanServer/player_api.php?username=$u&password=$p&action=$catAction');
     final listUri = Uri.parse('$cleanServer/player_api.php?username=$u&password=$p&action=$streamAction');
 
     final results = await Future.wait([
-      http.get(catUri, headers: kXtreamHeaders).timeout(const Duration(seconds: 30)),
-      http.get(listUri, headers: kXtreamHeaders).timeout(const Duration(seconds: 45)),
+      http.get(catUri, headers: _headers).timeout(const Duration(seconds: 30)),
+      http.get(listUri, headers: _headers).timeout(const Duration(seconds: 45)),
     ]);
 
     final catRes = results[0];
@@ -423,7 +460,6 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
     });
   }
 
-  // Clean TMDB-only dialog (Xtream is managed centrally in Profile & Settings)
   void _openTmdbSetupDialog() {
     final tmdbCtrl = TextEditingController(text: _tmdbKey);
     showDialog<void>(
@@ -446,11 +482,7 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
                 controller: tmdbCtrl,
                 autofocus: true,
                 textInputAction: TextInputAction.done,
-                decoration: const InputDecoration(
-                  labelText: 'TMDB v3 API Key',
-                  filled: true,
-                  fillColor: Color(0xFF222A3A),
-                ),
+                decoration: const InputDecoration(labelText: 'TMDB v3 API Key', filled: true, fillColor: Color(0xFF222A3A)),
               ),
             ],
           ),
@@ -497,6 +529,7 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
   }
 
   void _openDetails(VodItem item) {
+    final inWatchlist = _watchlist.any((x) => x.id == item.id && x.sourceType == item.sourceType);
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -506,7 +539,11 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
           xtreamServer: _xtreamServer,
           xtreamUser: _xtreamUser,
           xtreamPass: _xtreamPass,
+          headers: _headers,
+          inWatchlist: inWatchlist,
           onPlayed: () => _addToHistory(item),
+          onToggleWatchlist: () => _toggleWatchlist(item),
+          onMarkWatched: () => _removeFromHistory(item),
         ),
       ),
     );
@@ -539,10 +576,7 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
               Text('$title (${fullList.length})', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
               const Spacer(),
               if (showSeeAll)
-                _VodPill(
-                  label: 'See All →',
-                  onTap: () => _openSeeAll(title, fullList),
-                ),
+                _VodPill(label: 'See All →', onTap: () => _openSeeAll(title, fullList)),
             ],
           ),
         ),
@@ -559,10 +593,7 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
               if (showSeeAll && i == previewCount) {
                 return SizedBox(
                   width: 132,
-                  child: _SeeAllCard(
-                    count: fullList.length,
-                    onTap: () => _openSeeAll(title, fullList),
-                  ),
+                  child: _SeeAllCard(count: fullList.length, onTap: () => _openSeeAll(title, fullList)),
                 );
               }
               return SizedBox(
@@ -605,6 +636,7 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
       });
 
     final matchingHistory = _watchHistory.where((h) => h.mediaType == _contentType).toList();
+    final matchingWatchlist = _watchlist.where((w) => w.mediaType == _contentType).toList();
 
     return Scaffold(
       backgroundColor: const Color(0xFF101014),
@@ -612,7 +644,6 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top Bar
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 12, 18, 6),
               child: Row(
@@ -638,7 +669,6 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
               ),
             ),
 
-            // Movie/Series Switch + Category Filter Bar
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 2, 18, 6),
               child: Row(
@@ -652,7 +682,6 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
               ),
             ),
 
-            // Category Pills (Real Xtream Categories / Genres)
             if (_categories.length > 1)
               SizedBox(
                 height: 40,
@@ -672,12 +701,13 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
                 ),
               ),
 
-            // Main Scrollable Content
             Expanded(
               child: CustomScrollView(
                 slivers: [
                   if (matchingHistory.isNotEmpty && _searchQuery.isEmpty && _selectedCategoryId == 'ALL')
                     ..._buildHorizontalRow('Continue Watching', matchingHistory),
+                  if (matchingWatchlist.isNotEmpty && _searchQuery.isEmpty && _selectedCategoryId == 'ALL')
+                    ..._buildHorizontalRow('My Watchlist', matchingWatchlist),
 
                   if (_isLoading)
                     const SliverFillRemaining(
@@ -741,19 +771,12 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
   }
 }
 
-// ============================================================================
-// SEE ALL FULL-GRID SCREEN FOR ANY PRESET ROW
-// ============================================================================
 class _VodSeeAllScreen extends StatefulWidget {
   final String title;
   final List<VodItem> items;
   final void Function(VodItem) onSelect;
 
-  const _VodSeeAllScreen({
-    required this.title,
-    required this.items,
-    required this.onSelect,
-  });
+  const _VodSeeAllScreen({required this.title, required this.items, required this.onSelect});
 
   @override
   State<_VodSeeAllScreen> createState() => _VodSeeAllScreenState();
@@ -765,9 +788,7 @@ class _VodSeeAllScreenState extends State<_VodSeeAllScreen> {
   @override
   Widget build(BuildContext context) {
     final q = _query.trim().toLowerCase();
-    final list = q.isEmpty
-        ? widget.items
-        : widget.items.where((i) => i.title.toLowerCase().contains(q)).toList();
+    final list = q.isEmpty ? widget.items : widget.items.where((i) => i.title.toLowerCase().contains(q)).toList();
 
     return Scaffold(
       backgroundColor: const Color(0xFF101014),
@@ -780,9 +801,7 @@ class _VodSeeAllScreenState extends State<_VodSeeAllScreen> {
                 children: [
                   _VodPill(icon: Icons.arrow_back, label: 'Back', onTap: () => Navigator.pop(context)),
                   const SizedBox(width: 14),
-                  Expanded(
-                    child: Text('${widget.title} (${list.length})', style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
-                  ),
+                  Expanded(child: Text('${widget.title} (${list.length})', style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900))),
                   _VodPill(
                     icon: Icons.search,
                     label: _query.isEmpty ? 'Filter' : _query,
@@ -837,7 +856,7 @@ class _VodSeeAllScreenState extends State<_VodSeeAllScreen> {
 }
 
 // ============================================================================
-// DETAILS SCREEN WITH FULL XTREAM METADATA & SEASON TABS
+// DETAILS SCREEN WITH BACKDROP, IN-APP TRAILER + YOUTUBE FALLBACK & RICH EPISODES
 // ============================================================================
 class _VodDetailsScreen extends StatefulWidget {
   final VodItem item;
@@ -845,7 +864,11 @@ class _VodDetailsScreen extends StatefulWidget {
   final String xtreamServer;
   final String xtreamUser;
   final String xtreamPass;
+  final Map<String, String> headers;
+  final bool inWatchlist;
   final VoidCallback onPlayed;
+  final VoidCallback onToggleWatchlist;
+  final VoidCallback onMarkWatched;
 
   const _VodDetailsScreen({
     required this.item,
@@ -853,7 +876,11 @@ class _VodDetailsScreen extends StatefulWidget {
     required this.xtreamServer,
     required this.xtreamUser,
     required this.xtreamPass,
+    required this.headers,
+    required this.inWatchlist,
     required this.onPlayed,
+    required this.onToggleWatchlist,
+    required this.onMarkWatched,
   });
 
   @override
@@ -862,9 +889,10 @@ class _VodDetailsScreen extends StatefulWidget {
 
 class _VodDetailsScreenState extends State<_VodDetailsScreen> {
   bool _resolving = false;
+  bool _loadingTrailer = false;
   String? _statusMsg;
 
-  // Enriched metadata from get_vod_info / get_series_info
+  late bool _inWatchlist;
   String _plot = '';
   String _genre = '';
   String _director = '';
@@ -872,17 +900,22 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
   String _duration = '';
   String _releaseDate = '';
   String _rating = '';
+  String _backdropUrl = '';
+  String _youtubeTrailerId = '';
 
   List<VodEpisode> _episodes = [];
   List<String> _seasons = [];
   String _selectedSeason = '';
+  Map<String, double> _episodeProgress = {};
 
   @override
   void initState() {
     super.initState();
+    _inWatchlist = widget.inWatchlist;
     _plot = widget.item.synopsis;
     _releaseDate = widget.item.year;
     _rating = widget.item.rating;
+    _backdropUrl = widget.item.posterUrl;
 
     if (widget.item.sourceType == 'xtream') {
       if (widget.item.mediaType == 'series') {
@@ -891,6 +924,12 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
         _loadXtreamMovieInfo();
       }
     }
+  }
+
+  String _extractBackdrop(dynamic raw) {
+    if (raw is List && raw.isNotEmpty) return raw.first.toString();
+    if (raw is String && raw.isNotEmpty) return raw;
+    return '';
   }
 
   Future<void> _loadXtreamMovieInfo() async {
@@ -903,7 +942,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
         '$cleanServer/player_api.php?username=${Uri.encodeComponent(widget.xtreamUser)}'
         '&password=${Uri.encodeComponent(widget.xtreamPass)}&action=get_vod_info&vod_id=$vodId',
       );
-      final res = await http.get(uri, headers: kXtreamHeaders).timeout(const Duration(seconds: 15));
+      final res = await http.get(uri, headers: widget.headers).timeout(const Duration(seconds: 15));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         if (data is Map && data['info'] is Map) {
@@ -920,6 +959,9 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
             if (rel.isNotEmpty) _releaseDate = rel;
             final r = (info['rating'] ?? '').toString().trim();
             if (r.isNotEmpty) _rating = r;
+            final bd = _extractBackdrop(info['backdrop_path']);
+            if (bd.isNotEmpty) _backdropUrl = bd;
+            _youtubeTrailerId = (info['youtube_trailer'] ?? '').toString().trim();
           });
         }
       }
@@ -935,7 +977,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
         '$cleanServer/player_api.php?username=${Uri.encodeComponent(widget.xtreamUser)}'
         '&password=${Uri.encodeComponent(widget.xtreamPass)}&action=get_series_info&series_id=$seriesId',
       );
-      final res = await http.get(uri, headers: kXtreamHeaders).timeout(const Duration(seconds: 20));
+      final res = await http.get(uri, headers: widget.headers).timeout(const Duration(seconds: 20));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         if (data is Map) {
@@ -950,6 +992,9 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
             if (rel.isNotEmpty) _releaseDate = rel;
             final r = (info['rating'] ?? '').toString().trim();
             if (r.isNotEmpty) _rating = r;
+            final bd = _extractBackdrop(info['backdrop_path']);
+            if (bd.isNotEmpty) _backdropUrl = bd;
+            _youtubeTrailerId = (info['youtube_trailer'] ?? '').toString().trim();
           }
 
           final parsed = <VodEpisode>[];
@@ -965,12 +1010,16 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
                   final id = (ep['id'] ?? '').toString();
                   final ext = (ep['container_extension'] ?? 'mp4').toString();
                   final title = (ep['title'] ?? 'Episode ${ep['episode_num']}').toString();
+                  final epInfo = ep['info'] is Map ? ep['info'] as Map : {};
                   parsed.add(
                     VodEpisode(
                       id: 'ep_$id',
                       season: sStr,
                       title: 'E${ep['episode_num'] ?? ''} • $title',
                       url: '$cleanServer/series/${widget.xtreamUser}/${widget.xtreamPass}/$id.$ext',
+                      thumbUrl: (epInfo['movie_image'] ?? '').toString(),
+                      plot: (epInfo['plot'] ?? '').toString(),
+                      duration: (epInfo['duration'] ?? '').toString(),
                     ),
                   );
                 }
@@ -978,17 +1027,86 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
             });
           }
 
+          final prefs = await SharedPreferences.getInstance();
+          final prog = <String, double>{};
+          for (final ep in parsed) {
+            final pos = prefs.getInt('$kVodProgressPrefix${ep.id}') ?? 0;
+            final dur = prefs.getInt('$kVodDurationPrefix${ep.id}') ?? 0;
+            if (pos > 0 && dur > 0) {
+              prog[ep.id] = (pos / dur).clamp(0.0, 1.0);
+            }
+          }
+
           if (mounted) {
             setState(() {
               _episodes = parsed;
               _seasons = seasonList;
               _selectedSeason = seasonList.isNotEmpty ? seasonList.first : '';
+              _episodeProgress = prog;
             });
           }
         }
       }
     } catch (_) {}
     if (mounted) setState(() => _resolving = false);
+  }
+
+  // 2-Step Trailer Flow: In-App via youtube_explode_dart -> External YouTube Fallback
+  Future<void> _watchTrailer() async {
+    if (_loadingTrailer) return;
+    setState(() {
+      _loadingTrailer = true;
+      _statusMsg = 'Finding trailer for "${widget.item.title}"...';
+    });
+
+    String videoId = _youtubeTrailerId;
+    if (videoId.contains('v=')) {
+      videoId = Uri.tryParse(videoId)?.queryParameters['v'] ?? videoId;
+    } else if (videoId.contains('youtu.be/')) {
+      videoId = videoId.split('youtu.be/').last.split('?').first;
+    }
+
+    final yt = YoutubeExplode();
+    try {
+      if (videoId.isEmpty) {
+        final query = '${widget.item.title} ${_releaseDate.length >= 4 ? _releaseDate.substring(0, 4) : ''} official trailer'.trim();
+        final results = await yt.search.search(query).timeout(const Duration(seconds: 12));
+        if (results.isNotEmpty) {
+          videoId = results.first.id.value;
+        }
+      }
+
+      if (videoId.isNotEmpty) {
+        final manifest = await yt.videos.streamsClient.getManifest(videoId).timeout(const Duration(seconds: 12));
+        if (manifest.muxed.isNotEmpty) {
+          final streamInfo = manifest.muxed.withHighestBitrate();
+          final streamUrl = streamInfo.url.toString();
+          if (mounted) {
+            setState(() {
+              _loadingTrailer = false;
+              _statusMsg = null;
+            });
+            _launchPlayer('trailer_$videoId', '${widget.item.title} — Trailer', streamUrl);
+            return;
+          }
+        }
+      }
+      throw Exception('No direct stream available');
+    } catch (_) {
+      // Fallback: notify user and open exact video or pre-filled search in YouTube app
+      if (mounted) {
+        setState(() {
+          _loadingTrailer = false;
+          _statusMsg = 'Could not play trailer inside ZIVO — opening in YouTube...';
+        });
+      }
+      final fallbackUrl = videoId.isNotEmpty
+          ? 'https://www.youtube.com/watch?v=$videoId'
+          : 'https://www.youtube.com/results?search_query=${Uri.encodeComponent('${widget.item.title} official trailer')}';
+      await launchUrl(Uri.parse(fallbackUrl), mode: LaunchMode.externalApplication);
+    } finally {
+      yt.close();
+    }
   }
 
   Future<void> _playDirect() async {
@@ -1029,7 +1147,13 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
     }
   }
 
-  void _launchPlayer(String itemId, String title, String url) {
+  void _launchPlayer(
+    String itemId,
+    String title,
+    String url, {
+    List<VodEpisode>? seasonEpisodes,
+    int? episodeIndex,
+  }) {
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -1038,6 +1162,9 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
           title: title,
           url: url,
           useHardwareDecoding: widget.useHardwareDecoding,
+          seriesTitle: widget.item.title,
+          seasonEpisodes: seasonEpisodes,
+          episodeIndex: episodeIndex,
         ),
       ),
     );
@@ -1064,133 +1191,280 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
 
     return Scaffold(
       backgroundColor: const Color(0xFF0E1016),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: SizedBox(
-                  width: 230,
-                  height: 345,
-                  child: item.posterUrl.isNotEmpty
-                      ? Image.network(item.posterUrl, fit: BoxFit.cover, errorBuilder: (_, __, ___) => Container(color: const Color(0xFF1F222D), child: const Icon(Icons.movie, size: 64)))
-                      : Container(color: const Color(0xFF1F222D), child: const Icon(Icons.movie, size: 64)),
+      body: Stack(
+        children: [
+          // Cinematic Backdrop
+          if (_backdropUrl.isNotEmpty)
+            Positioned.fill(
+              child: Image.network(
+                _backdropUrl,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+              ),
+            ),
+          Positioned.fill(
+            child: Container(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xCC0E1016), Color(0xEE0E1016), Color(0xFF0E1016)],
                 ),
               ),
-              const SizedBox(width: 28),
+            ),
+          ),
+
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: SizedBox(
+                      width: 220,
+                      height: 330,
+                      child: item.posterUrl.isNotEmpty
+                          ? Image.network(item.posterUrl, fit: BoxFit.cover, errorBuilder: (_, __, ___) => Container(color: const Color(0xFF1F222D), child: const Icon(Icons.movie, size: 64)))
+                          : Container(color: const Color(0xFF1F222D), child: const Icon(Icons.movie, size: 64)),
+                    ),
+                  ),
+                  const SizedBox(width: 26),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            _VodPill(icon: Icons.arrow_back, label: 'Back', onTap: () => Navigator.pop(context)),
+                            const SizedBox(width: 10),
+                            _VodPill(
+                              icon: _inWatchlist ? Icons.bookmark : Icons.bookmark_border,
+                              label: _inWatchlist ? 'In Watchlist' : 'Add to Watchlist',
+                              active: _inWatchlist,
+                              onTap: () {
+                                widget.onToggleWatchlist();
+                                setState(() => _inWatchlist = !_inWatchlist);
+                              },
+                            ),
+                            const SizedBox(width: 10),
+                            _VodPill(
+                              icon: Icons.check_circle_outline,
+                              label: 'Mark Watched',
+                              onTap: () {
+                                widget.onMarkWatched();
+                                setState(() => _statusMsg = 'Cleared from Continue Watching.');
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Text(item.title, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w900)),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (_releaseDate.isNotEmpty) Text(_releaseDate, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                            if (_duration.isNotEmpty) Text('•  $_duration', style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                            if (_genre.isNotEmpty) Text('•  $_genre', style: const TextStyle(color: Color(0xFF29B6F6), fontSize: 13, fontWeight: FontWeight.w600)),
+                            if (_rating.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(color: const Color(0xFFE50914), borderRadius: BorderRadius.circular(6)),
+                                child: Text(_rating, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          _plot.isEmpty ? 'No synopsis provided by server.' : _plot,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 14, color: Colors.white70, height: 1.4),
+                        ),
+                        if (_director.isNotEmpty || _cast.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          if (_director.isNotEmpty)
+                            Text('Director: $_director', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                          if (_cast.isNotEmpty)
+                            Text('Cast: $_cast', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                        ],
+                        const SizedBox(height: 12),
+
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          children: [
+                            if (item.sourceType == 'deeplink') ...[
+                              _VodPill(icon: Icons.play_arrow, label: 'Watch on Tubi', active: true, autofocus: true, onTap: () => _openExternalApp('tubi')),
+                              _VodPill(icon: Icons.live_tv, label: 'Watch on Pluto', onTap: () => _openExternalApp('pluto')),
+                              _VodPill(icon: Icons.video_library, label: 'Watch on Plex', onTap: () => _openExternalApp('plex')),
+                            ] else if (item.mediaType == 'movie' || item.sourceType == 'archive')
+                              _VodPill(
+                                icon: Icons.play_arrow,
+                                label: _resolving ? 'Loading Stream...' : 'Play / Resume in ZIVO',
+                                active: true,
+                                autofocus: true,
+                                onTap: _resolving ? () {} : _playDirect,
+                              ),
+                            _VodPill(
+                              icon: Icons.ondemand_video,
+                              label: _loadingTrailer ? 'Loading Trailer...' : 'Watch Trailer',
+                              onTap: _watchTrailer,
+                            ),
+                          ],
+                        ),
+
+                        if (_statusMsg != null) ...[
+                          const SizedBox(height: 8),
+                          Text(_statusMsg!, style: const TextStyle(color: Colors.amberAccent, fontSize: 13)),
+                        ],
+
+                        if (_seasons.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            height: 36,
+                            child: ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              itemCount: _seasons.length,
+                              separatorBuilder: (_, __) => const SizedBox(width: 8),
+                              itemBuilder: (context, i) {
+                                final s = _seasons[i];
+                                return _VodPill(
+                                  label: 'Season $s',
+                                  active: _selectedSeason == s,
+                                  onTap: () => setState(() => _selectedSeason = s),
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+
+                        if (seasonEpisodes.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          Expanded(
+                            child: ListView.separated(
+                              itemCount: seasonEpisodes.length,
+                              separatorBuilder: (_, __) => const SizedBox(height: 8),
+                              itemBuilder: (context, i) {
+                                final ep = seasonEpisodes[i];
+                                final prog = _episodeProgress[ep.id] ?? 0.0;
+                                return _RichEpisodeCard(
+                                  episode: ep,
+                                  progress: prog,
+                                  autofocus: i == 0,
+                                  onTap: () {
+                                    widget.onPlayed();
+                                    _launchPlayer(
+                                      ep.id,
+                                      '${item.title} — S${ep.season} ${ep.title}',
+                                      ep.url,
+                                      seasonEpisodes: seasonEpisodes,
+                                      episodeIndex: i,
+                                    );
+                                  },
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RichEpisodeCard extends StatefulWidget {
+  final VodEpisode episode;
+  final double progress;
+  final bool autofocus;
+  final VoidCallback onTap;
+
+  const _RichEpisodeCard({
+    required this.episode,
+    required this.progress,
+    required this.onTap,
+    this.autofocus = false,
+  });
+
+  @override
+  State<_RichEpisodeCard> createState() => _RichEpisodeCardState();
+}
+
+class _RichEpisodeCardState extends State<_RichEpisodeCard> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final ep = widget.episode;
+    return Material(
+      color: const Color(0xFF1A1E2A),
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        autofocus: widget.autofocus,
+        borderRadius: BorderRadius.circular(10),
+        onFocusChange: (f) => setState(() => _focused = f),
+        onTap: widget.onTap,
+        child: Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: _focused ? Colors.white : Colors.white12, width: _focused ? 2.5 : 1),
+          ),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: SizedBox(
+                  width: 112,
+                  height: 64,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ep.thumbUrl.isNotEmpty
+                          ? Image.network(ep.thumbUrl, fit: BoxFit.cover, errorBuilder: (_, __, ___) => Container(color: const Color(0xFF262B3A), child: const Icon(Icons.play_circle_outline)))
+                          : Container(color: const Color(0xFF262B3A), child: const Icon(Icons.play_circle_outline)),
+                      if (widget.progress > 0.02)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: LinearProgressIndicator(
+                            value: widget.progress,
+                            minHeight: 4,
+                            backgroundColor: Colors.black54,
+                            color: const Color(0xFFE50914),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _VodPill(icon: Icons.arrow_back, label: 'Back', onTap: () => Navigator.pop(context)),
-                    const SizedBox(height: 12),
-                    Text(item.title, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w900)),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
+                    Row(
                       children: [
-                        if (_releaseDate.isNotEmpty) Text(_releaseDate, style: const TextStyle(color: Colors.white70, fontSize: 13)),
-                        if (_duration.isNotEmpty) Text('•  $_duration', style: const TextStyle(color: Colors.white70, fontSize: 13)),
-                        if (_genre.isNotEmpty) Text('•  $_genre', style: const TextStyle(color: Color(0xFF29B6F6), fontSize: 13, fontWeight: FontWeight.w600)),
-                        if (_rating.isNotEmpty)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                            decoration: BoxDecoration(color: const Color(0xFFE50914), borderRadius: BorderRadius.circular(6)),
-                            child: Text(_rating, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                          ),
+                        Expanded(child: Text(ep.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold))),
+                        if (ep.duration.isNotEmpty)
+                          Text(ep.duration, style: const TextStyle(fontSize: 11, color: Colors.white54)),
                       ],
                     ),
-                    const SizedBox(height: 10),
-                    Text(
-                      _plot.isEmpty ? 'No synopsis provided by server.' : _plot,
-                      maxLines: 4,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 14, color: Colors.white70, height: 1.4),
-                    ),
-                    if (_director.isNotEmpty || _cast.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      if (_director.isNotEmpty)
-                        Text('Director: $_director', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: Colors.white54)),
-                      if (_cast.isNotEmpty)
-                        Text('Cast: $_cast', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: Colors.white54)),
-                    ],
-                    const SizedBox(height: 14),
-
-                    if (item.sourceType == 'deeplink')
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 10,
-                        children: [
-                          _VodPill(icon: Icons.play_arrow, label: 'Watch Free on Tubi', active: true, autofocus: true, onTap: () => _openExternalApp('tubi')),
-                          _VodPill(icon: Icons.live_tv, label: 'Watch on Pluto TV', onTap: () => _openExternalApp('pluto')),
-                          _VodPill(icon: Icons.video_library, label: 'Watch on Plex', onTap: () => _openExternalApp('plex')),
-                        ],
-                      )
-                    else if (item.mediaType == 'movie' || item.sourceType == 'archive')
-                      Row(
-                        children: [
-                          _VodPill(
-                            icon: Icons.play_arrow,
-                            label: _resolving ? 'Loading Stream...' : 'Play / Resume in ZIVO',
-                            active: true,
-                            autofocus: true,
-                            onTap: _resolving ? () {} : _playDirect,
-                          ),
-                          const SizedBox(width: 12),
-                          const Text('Subtitles & Audio Languages available in CC & Tools', style: TextStyle(fontSize: 12, color: Colors.white54)),
-                        ],
-                      ),
-
-                    if (_statusMsg != null) ...[
-                      const SizedBox(height: 10),
-                      Text(_statusMsg!, style: const TextStyle(color: Colors.amberAccent, fontSize: 13)),
-                    ],
-
-                    if (_seasons.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        height: 36,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: _seasons.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 8),
-                          itemBuilder: (context, i) {
-                            final s = _seasons[i];
-                            return _VodPill(
-                              label: 'Season $s',
-                              active: _selectedSeason == s,
-                              onTap: () => setState(() => _selectedSeason = s),
-                            );
-                          },
-                        ),
-                      ),
-                    ],
-
-                    if (seasonEpisodes.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      Expanded(
-                        child: ListView.separated(
-                          itemCount: seasonEpisodes.length,
-                          separatorBuilder: (_, __) => const SizedBox(height: 6),
-                          itemBuilder: (context, i) {
-                            final ep = seasonEpisodes[i];
-                            return _VodPill(
-                              icon: Icons.play_circle_outline,
-                              label: ep.title,
-                              autofocus: i == 0,
-                              onTap: () {
-                                widget.onPlayed();
-                                _launchPlayer(ep.id, '${item.title} — S${ep.season} ${ep.title}', ep.url);
-                              },
-                            );
-                          },
-                        ),
-                      ),
+                    if (ep.plot.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(ep.plot, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: Colors.white60)),
                     ],
                   ],
                 ),
@@ -1204,19 +1478,25 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
 }
 
 // ============================================================================
-// FULL-FEATURED VOD PLAYER (Seek Slider + Full CC & Tools Parity with Live TV)
+// FULL-FEATURED VOD PLAYER (Slider, Next Episode, Audio/Sub Sync, External Player)
 // ============================================================================
 class _VodPlayerScreen extends StatefulWidget {
   final String itemId;
   final String title;
   final String url;
   final bool useHardwareDecoding;
+  final String? seriesTitle;
+  final List<VodEpisode>? seasonEpisodes;
+  final int? episodeIndex;
 
   const _VodPlayerScreen({
     required this.itemId,
     required this.title,
     required this.url,
     required this.useHardwareDecoding,
+    this.seriesTitle,
+    this.seasonEpisodes,
+    this.episodeIndex,
   });
 
   @override
@@ -1227,6 +1507,11 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
   late Player _player;
   late VideoController _controller;
   final List<StreamSubscription<dynamic>> _subs = [];
+
+  late String _currentItemId;
+  late String _currentTitle;
+  late String _currentUrl;
+  int? _currentEpIndex;
 
   bool _isPlaying = true;
   bool _isBuffering = true;
@@ -1242,6 +1527,8 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
   int _videoWidth = 0;
   int _videoHeight = 0;
   int _sleepMinutesLeft = 0;
+  int _audioDelayMs = 0;
+  int _subDelayMs = 0;
 
   Tracks _tracks = const Tracks();
   Track _activeTrack = const Track();
@@ -1252,9 +1539,18 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
   bool _didResume = false;
   bool _sliderFocused = false;
 
+  bool get _hasNextEpisode =>
+      widget.seasonEpisodes != null &&
+      _currentEpIndex != null &&
+      _currentEpIndex! + 1 < widget.seasonEpisodes!.length;
+
   @override
   void initState() {
     super.initState();
+    _currentItemId = widget.itemId;
+    _currentTitle = widget.title;
+    _currentUrl = widget.url;
+    _currentEpIndex = widget.episodeIndex;
     _useHwDec = widget.useHardwareDecoding;
     _initEngine(_useHwDec);
     _startWithResume();
@@ -1283,6 +1579,12 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
     _subs.add(_player.stream.height.listen((h) { if (mounted && h != null) setState(() => _videoHeight = h); }));
   }
 
+  Future<void> _applyMpvDelay(String prop, int ms) async {
+    try {
+      await (_player.platform as dynamic).setProperty(prop, (ms / 1000.0).toStringAsFixed(2));
+    } catch (_) {}
+  }
+
   Future<void> _switchDecoder(bool hw) async {
     final resumeAt = _position;
     await _player.dispose();
@@ -1290,7 +1592,7 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
       _useHwDec = hw;
       _initEngine(hw);
     });
-    await _player.open(Media(widget.url));
+    await _player.open(Media(_currentUrl));
     if (resumeAt.inSeconds > 2) {
       Future.delayed(const Duration(milliseconds: 600), () {
         if (mounted) _player.seek(resumeAt);
@@ -1300,9 +1602,10 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
 
   Future<void> _startWithResume() async {
     final prefs = await SharedPreferences.getInstance();
-    final savedSec = prefs.getInt('$kVodProgressPrefix${widget.itemId}') ?? 0;
+    final savedSec = prefs.getInt('$kVodProgressPrefix$_currentItemId') ?? 0;
+    _didResume = false;
 
-    await _player.open(Media(widget.url));
+    await _player.open(Media(_currentUrl));
 
     if (savedSec > 10) {
       _subs.add(_player.stream.duration.listen((dur) {
@@ -1313,12 +1616,31 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
       }));
     }
 
+    _savePosTimer?.cancel();
     _savePosTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
       final pos = _player.state.position.inSeconds;
+      final dur = _player.state.duration.inSeconds;
       if (pos > 5) {
-        await prefs.setInt('$kVodProgressPrefix${widget.itemId}', pos);
+        await prefs.setInt('$kVodProgressPrefix$_currentItemId', pos);
+        if (dur > 0) await prefs.setInt('$kVodDurationPrefix$_currentItemId', dur);
       }
     });
+  }
+
+  Future<void> _playNextEpisode() async {
+    if (!_hasNextEpisode) return;
+    final nextIdx = _currentEpIndex! + 1;
+    final nextEp = widget.seasonEpisodes![nextIdx];
+    setState(() {
+      _currentEpIndex = nextIdx;
+      _currentItemId = nextEp.id;
+      _currentTitle = '${widget.seriesTitle ?? ''} — S${nextEp.season} ${nextEp.title}';
+      _currentUrl = nextEp.url;
+      _position = Duration.zero;
+      _duration = Duration.zero;
+    });
+    await _startWithResume();
+    _resetTimer();
   }
 
   void _resetTimer() {
@@ -1381,55 +1703,78 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
               children: [
                 const Icon(Icons.tune, color: Color(0xFFE50914)),
                 const SizedBox(width: 10),
-                Expanded(child: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
+                Expanded(child: Text(_currentTitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
               ],
             ),
             content: SizedBox(
-              width: 440,
+              width: 460,
               child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _vodToolRow(autofocus: true, icon: Icons.closed_caption, color: Colors.lightBlueAccent, label: 'Subtitles / CC (${validSubs.length} embedded + External URL)', onTap: () { Navigator.pop(dialogCtx); _openSubtitlePicker(validSubs); }),
+                    _VodPill(autofocus: true, icon: Icons.closed_caption, label: 'Subtitles / CC (${validSubs.length} embedded + External URL)', onTap: () { Navigator.pop(dialogCtx); _openSubtitlePicker(validSubs); }),
                     const SizedBox(height: 8),
-                    _vodToolRow(icon: Icons.audiotrack, color: Colors.greenAccent, label: 'Audio Language Track (${validAudios.length} available)', onTap: () { Navigator.pop(dialogCtx); _openAudioPicker(validAudios); }),
+                    _VodPill(icon: Icons.audiotrack, label: 'Audio Language Track (${validAudios.length} available)', onTap: () { Navigator.pop(dialogCtx); _openAudioPicker(validAudios); }),
                     const SizedBox(height: 8),
-                    _vodToolRow(icon: Icons.high_quality, color: Colors.amberAccent, label: 'Video Quality ($resLabel)', onTap: () { Navigator.pop(dialogCtx); _openVideoQualityPicker(validVideos); }),
+                    _VodPill(icon: Icons.high_quality, label: 'Video Quality ($resLabel)', onTap: () { Navigator.pop(dialogCtx); _openVideoQualityPicker(validVideos); }),
                     const SizedBox(height: 8),
-                    _vodToolRow(icon: _isMuted ? Icons.volume_off : Icons.volume_up, label: _isMuted ? 'Unmute Audio' : 'Mute Audio', onTap: () async { setState(() => _isMuted = !_isMuted); await _player.setVolume(_isMuted ? 0.0 : 100.0); setDialogState(() {}); }),
+                    _VodPill(
+                      icon: Icons.open_in_new,
+                      label: 'Open in External Player (VLC / MX)',
+                      onTap: () async {
+                        Navigator.pop(dialogCtx);
+                        await _player.pause();
+                        await launchUrl(Uri.parse(_currentUrl), mode: LaunchMode.externalApplication);
+                      },
+                    ),
                     const SizedBox(height: 8),
-                    _vodToolRow(icon: Icons.memory, label: 'Decoder: ${_useHwDec ? "Hardware (Fast)" : "Software (Color Fix)"}', onTap: () { Navigator.pop(dialogCtx); _switchDecoder(!_useHwDec); }),
+                    _VodPill(icon: _isMuted ? Icons.volume_off : Icons.volume_up, label: _isMuted ? 'Unmute Audio' : 'Mute Audio', onTap: () async { setState(() => _isMuted = !_isMuted); await _player.setVolume(_isMuted ? 0.0 : 100.0); setDialogState(() {}); }),
                     const SizedBox(height: 8),
-                    _vodToolRow(icon: Icons.bedtime, color: Colors.purpleAccent, label: _sleepMinutesLeft > 0 ? 'Sleep Timer ($_sleepMinutesLeft min)' : 'Sleep Timer (Off)', onTap: () { Navigator.pop(dialogCtx); _openSleepTimerDialog(); }),
+                    _VodPill(icon: Icons.memory, label: 'Decoder: ${_useHwDec ? "Hardware (Fast)" : "Software (Color Fix)"}', onTap: () { Navigator.pop(dialogCtx); _switchDecoder(!_useHwDec); }),
                     const SizedBox(height: 8),
-                    _vodToolRow(icon: Icons.analytics_outlined, color: Colors.cyanAccent, label: _showInfoHud ? 'Hide Stream Info HUD' : 'Show Stream Info HUD', onTap: () { setState(() => _showInfoHud = !_showInfoHud); setDialogState(() {}); }),
-                    const SizedBox(height: 14),
-                    const Text('Playback Speed', style: TextStyle(fontSize: 13, color: Colors.white70, fontWeight: FontWeight.bold)),
+                    _VodPill(icon: Icons.bedtime, label: _sleepMinutesLeft > 0 ? 'Sleep Timer ($_sleepMinutesLeft min)' : 'Sleep Timer (Off)', onTap: () { Navigator.pop(dialogCtx); _openSleepTimerDialog(); }),
                     const SizedBox(height: 8),
+                    _VodPill(icon: Icons.analytics_outlined, label: _showInfoHud ? 'Hide Stream Info HUD' : 'Show Stream Info HUD', onTap: () { setState(() => _showInfoHud = !_showInfoHud); setDialogState(() {}); }),
+                    const SizedBox(height: 12),
+                    Text('Audio Sync Delay: ${_audioDelayMs}ms', style: const TextStyle(fontSize: 13, color: Colors.white70, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 6),
                     Wrap(
                       spacing: 8,
-                      runSpacing: 8,
+                      children: [
+                        _VodPill(label: '-100ms', onTap: () async { _audioDelayMs -= 100; await _applyMpvDelay('audio-delay', _audioDelayMs); setDialogState(() {}); }),
+                        _VodPill(label: 'Reset', onTap: () async { _audioDelayMs = 0; await _applyMpvDelay('audio-delay', 0); setDialogState(() {}); }),
+                        _VodPill(label: '+100ms', onTap: () async { _audioDelayMs += 100; await _applyMpvDelay('audio-delay', _audioDelayMs); setDialogState(() {}); }),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text('Subtitle Timing Offset: ${_subDelayMs}ms', style: const TextStyle(fontSize: 13, color: Colors.white70, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        _VodPill(label: '-500ms', onTap: () async { _subDelayMs -= 500; await _applyMpvDelay('sub-delay', _subDelayMs); setDialogState(() {}); }),
+                        _VodPill(label: 'Reset', onTap: () async { _subDelayMs = 0; await _applyMpvDelay('sub-delay', 0); setDialogState(() {}); }),
+                        _VodPill(label: '+500ms', onTap: () async { _subDelayMs += 500; await _applyMpvDelay('sub-delay', _subDelayMs); setDialogState(() {}); }),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    const Text('Playback Speed', style: TextStyle(fontSize: 13, color: Colors.white70, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
                       children: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((spd) {
-                        return _VodPill(
-                          label: '${spd}x',
-                          active: _playbackSpeed == spd,
-                          onTap: () async { setState(() => _playbackSpeed = spd); await _player.setRate(spd); setDialogState(() {}); },
-                        );
+                        return _VodPill(label: '${spd}x', active: _playbackSpeed == spd, onTap: () async { setState(() => _playbackSpeed = spd); await _player.setRate(spd); setDialogState(() {}); });
                       }).toList(),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 12),
                     const Text('Aspect Ratio', style: TextStyle(fontSize: 13, color: Colors.white70, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     Wrap(
                       spacing: 8,
-                      runSpacing: 8,
                       children: ['Auto', '16:9', '4:3', 'Fill'].map((m) {
-                        return _VodPill(
-                          label: m,
-                          active: _aspectMode == m,
-                          onTap: () { setState(() => _aspectMode = m); setDialogState(() {}); },
-                        );
+                        return _VodPill(label: m, active: _aspectMode == m, onTap: () { setState(() => _aspectMode = m); setDialogState(() {}); });
                       }).toList(),
                     ),
                   ],
@@ -1455,19 +1800,11 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _vodToolRow(autofocus: true, icon: Icons.subtitles_off, label: 'Off', onTap: () { _player.setSubtitleTrack(SubtitleTrack.no()); Navigator.pop(ctx); }),
+                _VodPill(autofocus: true, icon: Icons.subtitles_off, label: 'Off', onTap: () { _player.setSubtitleTrack(SubtitleTrack.no()); Navigator.pop(ctx); }),
                 const SizedBox(height: 6),
-                _vodToolRow(icon: Icons.auto_awesome, label: 'Auto', onTap: () { _player.setSubtitleTrack(SubtitleTrack.auto()); Navigator.pop(ctx); }),
+                _VodPill(icon: Icons.auto_awesome, label: 'Auto', onTap: () { _player.setSubtitleTrack(SubtitleTrack.auto()); Navigator.pop(ctx); }),
                 const SizedBox(height: 6),
-                _vodToolRow(
-                  icon: Icons.link,
-                  color: Colors.lightBlueAccent,
-                  label: 'Load External Subtitle URL (.srt / .vtt)',
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _openExternalSubtitleDialog();
-                  },
-                ),
+                _VodPill(icon: Icons.link, label: 'Load External Subtitle URL (.srt / .vtt)', onTap: () { Navigator.pop(ctx); _openExternalSubtitleDialog(); }),
                 if (subs.isEmpty)
                   const Padding(padding: EdgeInsets.only(top: 12), child: Text('No embedded subtitle tracks in this video file.', style: TextStyle(color: Colors.white60, fontSize: 13))),
                 ...subs.map((t) {
@@ -1475,7 +1812,7 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
                   final active = _activeTrack.subtitle.id == t.id;
                   return Padding(
                     padding: const EdgeInsets.only(top: 6),
-                    child: _vodToolRow(icon: active ? Icons.check_circle : Icons.closed_caption, color: active ? const Color(0xFFE50914) : Colors.white, label: label.isEmpty ? 'Track ${t.id}' : label, onTap: () { _player.setSubtitleTrack(t); Navigator.pop(ctx); }),
+                    child: _VodPill(icon: active ? Icons.check_circle : Icons.closed_caption, active: active, label: label.isEmpty ? 'Track ${t.id}' : label, onTap: () { _player.setSubtitleTrack(t); Navigator.pop(ctx); }),
                   );
                 }),
               ],
@@ -1493,11 +1830,7 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1A1A20),
         title: const Text('External Subtitle URL'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: 'https://.../subtitles.srt', filled: true, fillColor: Color(0xFF282830)),
-        ),
+        content: TextField(controller: ctrl, autofocus: true, decoration: const InputDecoration(hintText: 'https://.../subtitles.srt', filled: true, fillColor: Color(0xFF282830))),
         actions: [
           _VodPill(label: 'Cancel', onTap: () => Navigator.pop(ctx)),
           const SizedBox(width: 8),
@@ -1528,13 +1861,13 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _vodToolRow(autofocus: true, icon: Icons.auto_awesome, label: 'Auto (Default)', onTap: () { _player.setAudioTrack(AudioTrack.auto()); Navigator.pop(ctx); }),
+                _VodPill(autofocus: true, icon: Icons.auto_awesome, label: 'Auto (Default)', onTap: () { _player.setAudioTrack(AudioTrack.auto()); Navigator.pop(ctx); }),
                 ...audios.map((t) {
                   final label = [t.title, t.language].where((s) => s != null && s.isNotEmpty).join(' • ');
                   final active = _activeTrack.audio.id == t.id;
                   return Padding(
                     padding: const EdgeInsets.only(top: 6),
-                    child: _vodToolRow(icon: active ? Icons.check_circle : Icons.audiotrack, color: active ? const Color(0xFFE50914) : Colors.white, label: label.isEmpty ? 'Audio ${t.id}' : label, onTap: () { _player.setAudioTrack(t); Navigator.pop(ctx); }),
+                    child: _VodPill(icon: active ? Icons.check_circle : Icons.audiotrack, active: active, label: label.isEmpty ? 'Audio ${t.id}' : label, onTap: () { _player.setAudioTrack(t); Navigator.pop(ctx); }),
                   );
                 }),
               ],
@@ -1558,13 +1891,13 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _vodToolRow(autofocus: true, icon: Icons.auto_awesome, label: 'Auto (Best Available)', onTap: () { _player.setVideoTrack(VideoTrack.auto()); Navigator.pop(ctx); }),
+                _VodPill(autofocus: true, icon: Icons.auto_awesome, label: 'Auto (Best Available)', onTap: () { _player.setVideoTrack(VideoTrack.auto()); Navigator.pop(ctx); }),
                 ...videos.map((t) {
                   final res = (t.w != null && t.h != null) ? '${t.w}×${t.h}' : 'Track ${t.id}';
                   final active = _activeTrack.video.id == t.id;
                   return Padding(
                     padding: const EdgeInsets.only(top: 6),
-                    child: _vodToolRow(icon: active ? Icons.check_circle : Icons.high_quality, color: active ? const Color(0xFFE50914) : Colors.white, label: t.title != null && t.title!.isNotEmpty ? '$res (${t.title})' : res, onTap: () { _player.setVideoTrack(t); Navigator.pop(ctx); }),
+                    child: _VodPill(icon: active ? Icons.check_circle : Icons.high_quality, active: active, label: t.title != null && t.title!.isNotEmpty ? '$res (${t.title})' : res, onTap: () { _player.setVideoTrack(t); Navigator.pop(ctx); }),
                   );
                 }),
               ],
@@ -1585,20 +1918,11 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
           spacing: 8,
           runSpacing: 8,
           children: [0, 15, 30, 60, 90].map((m) {
-            return _VodPill(
-              label: m == 0 ? 'Off' : '$m min',
-              active: _sleepMinutesLeft == m,
-              autofocus: m == 0,
-              onTap: () { _setSleepTimer(m); Navigator.pop(ctx); },
-            );
+            return _VodPill(label: m == 0 ? 'Off' : '$m min', active: _sleepMinutesLeft == m, autofocus: m == 0, onTap: () { _setSleepTimer(m); Navigator.pop(ctx); });
           }).toList(),
         ),
       ),
     );
-  }
-
-  Widget _vodToolRow({required IconData icon, required String label, required VoidCallback onTap, Color color = Colors.white, bool autofocus = false}) {
-    return _VodPill(icon: icon, label: label, autofocus: autofocus, onTap: onTap);
   }
 
   @override
@@ -1617,6 +1941,7 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
   Widget build(BuildContext context) {
     final maxMs = _duration.inMilliseconds > 0 ? _duration.inMilliseconds.toDouble() : 1.0;
     final curMs = _position.inMilliseconds.toDouble().clamp(0.0, maxMs);
+    final showNextBanner = _hasNextEpisode && _duration.inSeconds > 60 && (_duration.inSeconds - _position.inSeconds) <= 30;
 
     return Focus(
       autofocus: !_showOverlay,
@@ -1660,13 +1985,25 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                     decoration: BoxDecoration(color: const Color(0xBB000000), borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.white24)),
                     child: Text(
-                      'Res: ${_videoWidth > 0 ? "${_videoWidth}×$_videoHeight" : "Auto"}  •  Decoder: ${_useHwDec ? "HW" : "SW"}  •  Speed: ${_playbackSpeed}x',
+                      'Res: ${_videoWidth > 0 ? "${_videoWidth}×$_videoHeight" : "Auto"}  •  Decoder: ${_useHwDec ? "HW" : "SW"}  •  Speed: ${_playbackSpeed}x  •  Audio Sync: ${_audioDelayMs}ms',
                       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.cyanAccent),
                     ),
                   ),
                 ),
 
-              // TOP BAR
+              // Next Episode Auto-Play Banner (Final 30s)
+              if (showNextBanner)
+                Positioned(
+                  right: 24,
+                  bottom: 130,
+                  child: _VodPill(
+                    icon: Icons.skip_next,
+                    label: 'Play Next Episode',
+                    active: true,
+                    onTap: _playNextEpisode,
+                  ),
+                ),
+
               if (_showOverlay)
                 Positioned(
                   top: 14,
@@ -1681,10 +2018,14 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
                           child: Container(
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                             decoration: BoxDecoration(color: const Color(0x99000000), borderRadius: BorderRadius.circular(20)),
-                            child: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                            child: Text(_currentTitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        if (_hasNextEpisode) ...[
+                          const SizedBox(width: 8),
+                          _VodPill(icon: Icons.skip_next, label: 'Next Ep', onTap: _playNextEpisode),
+                        ],
+                        const SizedBox(width: 8),
                         _VodPill(icon: Icons.tune, label: 'CC & Tools', onTap: _openVodToolsMenu),
                         const SizedBox(width: 8),
                         _VodPill(icon: Icons.visibility_off, label: 'Hide', onTap: () { _hideTimer?.cancel(); setState(() => _showOverlay = false); }),
@@ -1693,7 +2034,6 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
                   ),
                 ),
 
-              // BOTTOM SCRUBBER SLIDER & TRANSPORT BAR
               if (_showOverlay)
                 Positioned(
                   bottom: 16,
@@ -1710,7 +2050,6 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          // D-Pad Scrubber Slider Row
                           Row(
                             children: [
                               Text(_fmtDuration(_position), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.white)),
@@ -1720,19 +2059,9 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
                                   onFocusChange: (f) => setState(() => _sliderFocused = f),
                                   onKeyEvent: (node, event) {
                                     if (event is KeyDownEvent || event is KeyRepeatEvent) {
-                                      if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-                                        _seekRelative(15);
-                                        return KeyEventResult.handled;
-                                      }
-                                      if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-                                        _seekRelative(-15);
-                                        return KeyEventResult.handled;
-                                      }
-                                      if (event.logicalKey == LogicalKeyboardKey.select || event.logicalKey == LogicalKeyboardKey.enter) {
-                                        _resetTimer();
-                                        _player.playOrPause();
-                                        return KeyEventResult.handled;
-                                      }
+                                      if (event.logicalKey == LogicalKeyboardKey.arrowRight) { _seekRelative(15); return KeyEventResult.handled; }
+                                      if (event.logicalKey == LogicalKeyboardKey.arrowLeft) { _seekRelative(-15); return KeyEventResult.handled; }
+                                      if (event.logicalKey == LogicalKeyboardKey.select || event.logicalKey == LogicalKeyboardKey.enter) { _resetTimer(); _player.playOrPause(); return KeyEventResult.handled; }
                                     }
                                     return KeyEventResult.ignored;
                                   },
@@ -1752,10 +2081,7 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
                                         value: curMs,
                                         min: 0.0,
                                         max: maxMs,
-                                        onChanged: (v) {
-                                          _resetTimer();
-                                          _player.seek(Duration(milliseconds: v.toInt()));
-                                        },
+                                        onChanged: (v) { _resetTimer(); _player.seek(Duration(milliseconds: v.toInt())); },
                                       ),
                                     ),
                                   ),
@@ -1766,7 +2092,6 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
                             ],
                           ),
                           const SizedBox(height: 6),
-                          // Transport Buttons
                           Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
@@ -1774,12 +2099,7 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
                               const SizedBox(width: 8),
                               _VodPill(icon: Icons.replay_10, label: '-10s', onTap: () => _seekRelative(-10)),
                               const SizedBox(width: 10),
-                              _VodPill(
-                                icon: _isPlaying ? Icons.pause : Icons.play_arrow,
-                                label: _isPlaying ? 'Pause' : 'Play',
-                                active: true,
-                                onTap: () { _resetTimer(); _player.playOrPause(); },
-                              ),
+                              _VodPill(icon: _isPlaying ? Icons.pause : Icons.play_arrow, label: _isPlaying ? 'Pause' : 'Play', active: true, onTap: () { _resetTimer(); _player.playOrPause(); }),
                               const SizedBox(width: 10),
                               _VodPill(icon: Icons.forward_10, label: '+10s', onTap: () => _seekRelative(10)),
                               const SizedBox(width: 8),
@@ -1799,9 +2119,6 @@ class _VodPlayerScreenState extends State<_VodPlayerScreen> {
   }
 }
 
-// ============================================================================
-// UI CARDS & PILLS
-// ============================================================================
 class _SeeAllCard extends StatefulWidget {
   final int count;
   final VoidCallback onTap;
@@ -1913,14 +2230,7 @@ class _VodPill extends StatefulWidget {
   final bool autofocus;
   final FocusNode? focusNode;
 
-  const _VodPill({
-    this.icon,
-    required this.label,
-    required this.onTap,
-    this.active = false,
-    this.autofocus = false,
-    this.focusNode,
-  });
+  const _VodPill({this.icon, required this.label, required this.onTap, this.active = false, this.autofocus = false, this.focusNode});
 
   @override
   State<_VodPill> createState() => _VodPillState();
@@ -1949,10 +2259,7 @@ class _VodPillState extends State<_VodPill> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (widget.icon != null) ...[
-                Icon(widget.icon, size: 16, color: Colors.white),
-                const SizedBox(width: 6),
-              ],
+              if (widget.icon != null) ...[Icon(widget.icon, size: 16, color: Colors.white), const SizedBox(width: 6)],
               Text(widget.label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white)),
             ],
           ),
@@ -1962,7 +2269,6 @@ class _VodPillState extends State<_VodPill> {
   }
 }
 
-// Expanded Built-In Curated Hub Catalog (with Working Posters)
 const List<VodItem> _curatedFreeMovies = [
   VodItem(id: 'c1', title: 'The Terminator', posterUrl: 'https://image.tmdb.org/t/p/w500/qvktm0BHcnmDpul4Hz01GIazWPr.jpg', synopsis: 'A cyborg assassin is sent back in time to 1984 to kill Sarah Connor.', year: '1984', rating: '8.1', mediaType: 'movie', sourceType: 'deeplink', streamUrl: '', categoryId: 'Sci-Fi'),
   VodItem(id: 'c2', title: 'Inception', posterUrl: 'https://image.tmdb.org/t/p/w500/ljsZTbVsrQSqZgWeep2B1QiDKuh.jpg', synopsis: 'A thief who steals corporate secrets through dream-sharing technology is tasked with planting an idea.', year: '2010', rating: '8.8', mediaType: 'movie', sourceType: 'deeplink', streamUrl: '', categoryId: 'Sci-Fi'),
