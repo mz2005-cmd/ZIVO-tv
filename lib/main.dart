@@ -91,7 +91,6 @@ class PlaylistSource {
       );
 }
 
-// All presets point directly to their daily auto-cleaned M3U files
 const List<PlaylistSource> kPresetPlaylists = [
   PlaylistSource(id: 'preset_global', name: 'Global (All)', url: '$kCleanPlaylistBase/global.m3u', isPreset: true),
   PlaylistSource(id: 'preset_english', name: 'English only', url: '$kCleanPlaylistBase/eng.m3u', isPreset: true),
@@ -243,15 +242,12 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  // MediaKit Player
   late Player _player;
   late VideoController _videoController;
   final List<StreamSubscription<dynamic>> _playerSubs = [];
 
-  // Scroll & Focus Preservation + Explicit Fullscreen Top Bar Nodes
   final ScrollController _browseScrollController = ScrollController();
   final FocusNode _activeChannelFocusNode = FocusNode();
-  // [0: Browse, 1: Prev, 2: Next, 3: Favorite, 4: CC & Tools, 5: Hide]
   final List<FocusNode> _fsTopNodes = List.generate(6, (_) => FocusNode());
   double _savedBrowseOffset = 0.0;
   Timer? _fsAutoHideTimer;
@@ -259,7 +255,6 @@ class _HomeScreenState extends State<HomeScreen> {
   int _sleepMinutesLeft = 0;
   bool _showStreamInfoHud = false;
 
-  // Player live state
   TvChannel? _playingChannel;
   List<TvChannel> _playingContextList = [];
   int _playingIndex = -1;
@@ -276,7 +271,6 @@ class _HomeScreenState extends State<HomeScreen> {
   Tracks _tracks = const Tracks();
   Track _activeTrack = const Track();
 
-  // App Data & UI State
   List<PlaylistSource> _customPlaylists = [];
   PlaylistSource _activePlaylist = kPresetPlaylists[0];
   List<TvChannel> _allChannels = [];
@@ -369,6 +363,29 @@ class _HomeScreenState extends State<HomeScreen> {
       _subtitleFontSize = prefs.getDouble(kPrefSubSize) ?? 24.0;
       _enableAnimations = prefs.getBool(kPrefAnimations) ?? true;
     });
+  }
+
+  Future<void> _reloadCustomPlaylistsFromSettings(String? selectPlaylistId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final rawCustom = prefs.getString(kCustomPlaylistsPrefsKey);
+    List<PlaylistSource> loadedCustom = [];
+    if (rawCustom != null && rawCustom.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawCustom) as List<dynamic>;
+        loadedCustom = decoded.map((e) => PlaylistSource.fromJson(e as Map<String, dynamic>)).toList();
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    setState(() => _customPlaylists = loadedCustom);
+
+    if (selectPlaylistId != null) {
+      final combined = [...kPresetPlaylists, ...loadedCustom];
+      final target = combined.firstWhere((p) => p.id == selectPlaylistId, orElse: () => _activePlaylist);
+      await _selectPlaylist(target);
+    } else if (!_allPlaylists.any((p) => p.id == _activePlaylist.id)) {
+      await _selectPlaylist(kPresetPlaylists[0]);
+    }
   }
 
   Future<void> _initAppData() async {
@@ -562,7 +579,7 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _errorMessage = 'Could not load "${_activePlaylist.name}". Run the Daily Scanner in GitHub Actions or check your internet.';
+        _errorMessage = 'Could not load "${_activePlaylist.name}". Check your internet or playlist URL in Settings.';
         _isLoading = false;
       });
     }
@@ -616,6 +633,35 @@ class _HomeScreenState extends State<HomeScreen> {
       return filtered.take(600).toList();
     }
     return filtered;
+  }
+
+  void _openMultiViewScreen() {
+    if (!_hasProAccess) {
+      _openUpgradeDialog(highlightFeature: 'Multi-View (2×2 Screens)');
+      return;
+    }
+    // Pause main player so Multi-View audio doesn't overlap
+    _player.pause();
+    final chMaps = _allChannels
+        .where((c) => !_hiddenUrls.contains(c.url))
+        .map((c) => {'name': c.name, 'url': c.url, 'category': c.category})
+        .toList();
+    final plMaps = _allPlaylists.map((p) => {'id': p.id, 'name': p.name, 'url': p.url}).toList();
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ZivoMultiViewScreen(
+          initialChannels: chMaps,
+          favoriteUrls: _favoriteUrls,
+          playlists: plMaps,
+          activePlaylistId: _activePlaylist.id,
+          useHardwareDecoding: _useHardwareDecoding,
+          startChannelUrl: _playingChannel?.url,
+          startChannelName: _playingChannel?.name,
+        ),
+      ),
+    );
   }
 
   void _enterFullScreen() {
@@ -787,54 +833,7 @@ class _HomeScreenState extends State<HomeScreen> {
           onLogout: _logoutAccount,
           onOpenLogin: _openAccountLoginDialog,
           onSettingsChanged: _reloadPreferences,
-        ),
-      ),
-    );
-  }
-
-  // ============================================================================
-  // FIRESTICK-SAFE INPUT FIELD & EXIT CONFIRMATION
-  // ============================================================================
-  Widget _tvInputField({
-    required TextEditingController controller,
-    required String label,
-    required FocusNode focusNode,
-    FocusNode? prevFocus,
-    FocusNode? nextFocus,
-    bool obscureText = false,
-    bool autofocus = false,
-  }) {
-    return Focus(
-      canRequestFocus: false,
-      skipTraversal: true,
-      onKeyEvent: (node, event) {
-        if (event is KeyDownEvent) {
-          if (event.logicalKey == LogicalKeyboardKey.arrowDown && nextFocus != null) {
-            nextFocus.requestFocus();
-            return KeyEventResult.handled;
-          }
-          if (event.logicalKey == LogicalKeyboardKey.arrowUp && prevFocus != null) {
-            prevFocus.requestFocus();
-            return KeyEventResult.handled;
-          }
-        }
-        return KeyEventResult.ignored;
-      },
-      child: TextField(
-        controller: controller,
-        focusNode: focusNode,
-        autofocus: autofocus,
-        obscureText: obscureText,
-        textInputAction: nextFocus != null ? TextInputAction.next : TextInputAction.done,
-        onSubmitted: (_) => nextFocus?.requestFocus(),
-        decoration: InputDecoration(
-          labelText: label,
-          filled: true,
-          fillColor: const Color(0xFF282830),
-          focusedBorder: OutlineInputBorder(
-            borderSide: const BorderSide(color: Color(0xFF29B6F6), width: 2),
-            borderRadius: BorderRadius.circular(8),
-          ),
+          onPlaylistsUpdated: _reloadCustomPlaylistsFromSettings,
         ),
       ),
     );
@@ -859,23 +858,14 @@ class _HomeScreenState extends State<HomeScreen> {
             backgroundColor: const Color(0xFF2B2B33),
             borderRadius: 8,
             onTap: () => Navigator.pop(ctx),
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-              child: Text('Continue Watching', style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
+            child: const Padding(padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10), child: Text('Continue Watching', style: TextStyle(fontWeight: FontWeight.bold))),
           ),
           const SizedBox(width: 8),
           TvFocusableCard(
             backgroundColor: const Color(0xFFE50914),
             borderRadius: 8,
-            onTap: () {
-              Navigator.pop(ctx);
-              SystemNavigator.pop();
-            },
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-              child: Text('Exit App', style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
+            onTap: () { Navigator.pop(ctx); SystemNavigator.pop(); },
+            child: const Padding(padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10), child: Text('Exit App', style: TextStyle(fontWeight: FontWeight.bold))),
           ),
         ],
       ),
@@ -916,6 +906,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       _toolTile(autofocus: true, icon: isFav ? Icons.star : Icons.star_border, iconColor: const Color(0xFFFFB300), label: isFav ? 'Remove from Favorites' : 'Add to Favorites', onTap: () async { await _toggleFavorite(_playingChannel!); setDialogState(() {}); }),
+                      const SizedBox(height: 8),
+                      _toolTile(icon: Icons.grid_view_rounded, iconColor: const Color(0xFF00E676), label: 'Open Multi-View (2 or 4 Streams)', onTap: () { Navigator.pop(dialogContext); _openMultiViewScreen(); }),
                       const SizedBox(height: 8),
                       _toolTile(icon: Icons.closed_caption, iconColor: Colors.lightBlueAccent, label: 'Closed Captions / Subtitles (${validSubs.length} available)', onTap: () { Navigator.pop(dialogContext); _openSubtitlePicker(validSubs); }),
                       const SizedBox(height: 8),
@@ -1125,9 +1117,6 @@ class _HomeScreenState extends State<HomeScreen> {
   void _openAccountLoginDialog() {
     final emailCtrl = TextEditingController(text: _userEmail);
     final passCtrl = TextEditingController();
-    final fEmail = FocusNode();
-    final fPass = FocusNode();
-    final fSignIn = FocusNode();
     String? statusMsg;
     bool busy = false;
 
@@ -1142,23 +1131,17 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _tvInputField(controller: emailCtrl, label: 'Email', focusNode: fEmail, nextFocus: fPass, autofocus: true),
+                TextField(controller: emailCtrl, decoration: const InputDecoration(labelText: 'Email', filled: true, fillColor: Color(0xFF282830))),
                 const SizedBox(height: 10),
-                _tvInputField(controller: passCtrl, label: 'Password / Activation Key', focusNode: fPass, prevFocus: fEmail, nextFocus: fSignIn, obscureText: true),
+                TextField(controller: passCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Password / Activation Key', filled: true, fillColor: Color(0xFF282830))),
                 if (statusMsg != null) ...[const SizedBox(height: 10), Text(statusMsg!, style: const TextStyle(color: Colors.amberAccent, fontSize: 13))],
               ],
             ),
           ),
           actions: [
-            TvFocusableCard(
-              backgroundColor: const Color(0xFF2B2B33),
-              borderRadius: 8,
-              onTap: () => Navigator.pop(ctx),
-              child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10), child: Text('Cancel')),
-            ),
+            TvFocusableCard(backgroundColor: const Color(0xFF2B2B33), borderRadius: 8, onTap: () => Navigator.pop(ctx), child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10), child: Text('Cancel'))),
             const SizedBox(width: 8),
             TvFocusableCard(
-              focusNode: fSignIn,
               backgroundColor: const Color(0xFFE50914),
               borderRadius: 8,
               onTap: busy
@@ -1234,33 +1217,25 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TvFocusableCard(
-                          autofocus: true,
-                          backgroundColor: const Color(0xFFE50914),
-                          borderRadius: 10,
-                          onTap: () {
-                            Navigator.pop(dialogContext);
-                            if (!_hasProAccess) { _openUpgradeDialog(highlightFeature: 'Custom M3U Playlists'); } else { _openAddM3uDialog(); }
-                          },
-                          child: const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.add_link, size: 18), SizedBox(width: 6), Text('Add M3U URL', style: TextStyle(fontWeight: FontWeight.bold))])),
-                        ),
+                  TvFocusableCard(
+                    autofocus: true,
+                    backgroundColor: const Color(0xFF0091EA),
+                    borderRadius: 10,
+                    onTap: () {
+                      Navigator.pop(dialogContext);
+                      _openApolloSettingsScreen();
+                    },
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 10),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.settings, size: 18),
+                          SizedBox(width: 8),
+                          Text('Manage Xtream & M3U in Settings', style: TextStyle(fontWeight: FontWeight.bold)),
+                        ],
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TvFocusableCard(
-                          backgroundColor: const Color(0xFF2B2B33),
-                          borderRadius: 10,
-                          onTap: () {
-                            Navigator.pop(dialogContext);
-                            if (!_hasProAccess) { _openUpgradeDialog(highlightFeature: 'Xtream Codes Login'); } else { _openAddXtreamDialog(); }
-                          },
-                          child: const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.vpn_key, size: 18), SizedBox(width: 6), Text('Add Xtream', style: TextStyle(fontWeight: FontWeight.bold))])),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                   const SizedBox(height: 14),
                   Expanded(
@@ -1282,7 +1257,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                                   child: Row(
                                     children: [
-                                      Icon(isActive ? Icons.check_circle : Icons.verified, size: 18, color: Colors.white),
+                                      Icon(isActive ? Icons.check_circle : (pl.isPreset ? Icons.verified : Icons.vpn_key), size: 18, color: Colors.white),
                                       const SizedBox(width: 10),
                                       Expanded(child: Text(pl.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
                                     ],
@@ -1314,122 +1289,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           );
         },
-      ),
-    );
-  }
-
-  void _openAddM3uDialog() {
-    final nameCtrl = TextEditingController();
-    final urlCtrl = TextEditingController();
-    final fName = FocusNode();
-    final fUrl = FocusNode();
-    final fSave = FocusNode();
-
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1A1A20),
-        title: const Text('Add Custom M3U URL'),
-        content: SizedBox(
-          width: 420,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _tvInputField(controller: nameCtrl, label: 'Playlist Name', focusNode: fName, nextFocus: fUrl, autofocus: true),
-              const SizedBox(height: 12),
-              _tvInputField(controller: urlCtrl, label: 'M3U URL (http://...)', focusNode: fUrl, prevFocus: fName, nextFocus: fSave),
-            ],
-          ),
-        ),
-        actions: [
-          TvFocusableCard(
-            backgroundColor: const Color(0xFF2B2B33),
-            borderRadius: 8,
-            onTap: () => Navigator.pop(ctx),
-            child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10), child: Text('Cancel')),
-          ),
-          const SizedBox(width: 8),
-          TvFocusableCard(
-            focusNode: fSave,
-            backgroundColor: const Color(0xFFE50914),
-            borderRadius: 8,
-            onTap: () async {
-              final url = urlCtrl.text.trim();
-              if (url.isEmpty) return;
-              final newPl = PlaylistSource(id: 'custom_${DateTime.now().millisecondsSinceEpoch}', name: nameCtrl.text.trim().isEmpty ? 'Custom M3U' : nameCtrl.text.trim(), url: url);
-              setState(() => _customPlaylists.add(newPl));
-              await _saveCustomPlaylists();
-              if (ctx.mounted) Navigator.pop(ctx);
-              await _selectPlaylist(newPl);
-            },
-            child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10), child: Text('Save & Load', style: TextStyle(fontWeight: FontWeight.bold))),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _openAddXtreamDialog() {
-    final nameCtrl = TextEditingController();
-    final serverCtrl = TextEditingController();
-    final userCtrl = TextEditingController();
-    final passCtrl = TextEditingController();
-
-    final fName = FocusNode();
-    final fServer = FocusNode();
-    final fUser = FocusNode();
-    final fPass = FocusNode();
-    final fSave = FocusNode();
-
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1A1A20),
-        title: const Text('Add Xtream Codes Login'),
-        content: SizedBox(
-          width: 420,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _tvInputField(controller: nameCtrl, label: 'Playlist Name', focusNode: fName, nextFocus: fServer, autofocus: true),
-                const SizedBox(height: 10),
-                _tvInputField(controller: serverCtrl, label: 'Server URL (http://host:8080)', focusNode: fServer, prevFocus: fName, nextFocus: fUser),
-                const SizedBox(height: 10),
-                _tvInputField(controller: userCtrl, label: 'Username', focusNode: fUser, prevFocus: fServer, nextFocus: fPass),
-                const SizedBox(height: 10),
-                _tvInputField(controller: passCtrl, label: 'Password', focusNode: fPass, prevFocus: fUser, nextFocus: fSave, obscureText: true),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TvFocusableCard(
-            backgroundColor: const Color(0xFF2B2B33),
-            borderRadius: 8,
-            onTap: () => Navigator.pop(ctx),
-            child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10), child: Text('Cancel')),
-          ),
-          const SizedBox(width: 8),
-          TvFocusableCard(
-            focusNode: fSave,
-            backgroundColor: const Color(0xFFE50914),
-            borderRadius: 8,
-            onTap: () async {
-              final rawServer = serverCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
-              final user = Uri.encodeComponent(userCtrl.text.trim());
-              final pass = Uri.encodeComponent(passCtrl.text.trim());
-              if (rawServer.isEmpty || user.isEmpty || pass.isEmpty) return;
-              final m3uUrl = '$rawServer/get.php?username=$user&password=$pass&type=m3u_plus&output=ts';
-              final newPl = PlaylistSource(id: 'xtream_${DateTime.now().millisecondsSinceEpoch}', name: nameCtrl.text.trim().isEmpty ? 'Xtream Playlist' : nameCtrl.text.trim(), url: m3uUrl);
-              setState(() => _customPlaylists.add(newPl));
-              await _saveCustomPlaylists();
-              if (ctx.mounted) Navigator.pop(ctx);
-              await _selectPlaylist(newPl);
-            },
-            child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10), child: Text('Save & Load', style: TextStyle(fontWeight: FontWeight.bold))),
-          ),
-        ],
       ),
     );
   }
@@ -1564,7 +1423,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // Fullscreen Player with Explicit Left/Right Top Bar Traversal
   Widget _buildFullScreenPlayer() {
     final ch = _playingChannel!;
     final isFav = _favoriteUrls.contains(ch.url);
@@ -1579,9 +1437,7 @@ class _HomeScreenState extends State<HomeScreen> {
         onKeyEvent: (node, event) {
           if (event is KeyDownEvent || event is KeyRepeatEvent) {
             final key = event.logicalKey;
-            if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
-              return KeyEventResult.ignored;
-            }
+            if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) return KeyEventResult.ignored;
             if (!_showFsTopBar) {
               _resetFsAutoHideTimer(focusBarIfHidden: true);
               return KeyEventResult.handled;
@@ -1635,23 +1491,9 @@ class _HomeScreenState extends State<HomeScreen> {
                             child: const Padding(padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8), child: Row(children: [Icon(Icons.arrow_back, size: 18), SizedBox(width: 4), Text('Browse', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold))])),
                           ),
                           const SizedBox(width: 8),
-                          TvFocusableCard(
-                            enableScale: _enableAnimations,
-                            focusNode: _fsTopNodes[1],
-                            backgroundColor: const Color(0xB3000000),
-                            borderRadius: 24,
-                            onTap: () => _switchChannel(-1),
-                            child: const Padding(padding: EdgeInsets.all(8), child: Icon(Icons.skip_previous, size: 20)),
-                          ),
+                          TvFocusableCard(enableScale: _enableAnimations, focusNode: _fsTopNodes[1], backgroundColor: const Color(0xB3000000), borderRadius: 24, onTap: () => _switchChannel(-1), child: const Padding(padding: EdgeInsets.all(8), child: Icon(Icons.skip_previous, size: 20))),
                           const SizedBox(width: 6),
-                          TvFocusableCard(
-                            enableScale: _enableAnimations,
-                            focusNode: _fsTopNodes[2],
-                            backgroundColor: const Color(0xB3000000),
-                            borderRadius: 24,
-                            onTap: () => _switchChannel(1),
-                            child: const Padding(padding: EdgeInsets.all(8), child: Icon(Icons.skip_next, size: 20)),
-                          ),
+                          TvFocusableCard(enableScale: _enableAnimations, focusNode: _fsTopNodes[2], backgroundColor: const Color(0xB3000000), borderRadius: 24, onTap: () => _switchChannel(1), child: const Padding(padding: EdgeInsets.all(8), child: Icon(Icons.skip_next, size: 20))),
                           const SizedBox(width: 10),
                           Expanded(
                             child: Container(
@@ -1667,32 +1509,11 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           ),
                           const SizedBox(width: 8),
-                          TvFocusableCard(
-                            enableScale: _enableAnimations,
-                            focusNode: _fsTopNodes[3],
-                            backgroundColor: const Color(0xB3000000),
-                            borderRadius: 24,
-                            onTap: () { _resetFsAutoHideTimer(); _toggleFavorite(ch); },
-                            child: Padding(padding: const EdgeInsets.all(9), child: Icon(isFav ? Icons.star : Icons.star_border, size: 20, color: const Color(0xFFFFB300))),
-                          ),
+                          TvFocusableCard(enableScale: _enableAnimations, focusNode: _fsTopNodes[3], backgroundColor: const Color(0xB3000000), borderRadius: 24, onTap: () { _resetFsAutoHideTimer(); _toggleFavorite(ch); }, child: Padding(padding: const EdgeInsets.all(9), child: Icon(isFav ? Icons.star : Icons.star_border, size: 20, color: const Color(0xFFFFB300)))),
                           const SizedBox(width: 8),
-                          TvFocusableCard(
-                            enableScale: _enableAnimations,
-                            focusNode: _fsTopNodes[4],
-                            backgroundColor: const Color(0xB3000000),
-                            borderRadius: 24,
-                            onTap: _openStreamToolsMenu,
-                            child: const Padding(padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8), child: Row(children: [Icon(Icons.tune, size: 18), SizedBox(width: 6), Text('CC & Tools', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold))])),
-                          ),
+                          TvFocusableCard(enableScale: _enableAnimations, focusNode: _fsTopNodes[4], backgroundColor: const Color(0xB3000000), borderRadius: 24, onTap: _openStreamToolsMenu, child: const Padding(padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8), child: Row(children: [Icon(Icons.tune, size: 18), SizedBox(width: 6), Text('CC & Tools', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold))]))),
                           const SizedBox(width: 8),
-                          TvFocusableCard(
-                            enableScale: _enableAnimations,
-                            focusNode: _fsTopNodes[5],
-                            backgroundColor: const Color(0xB3000000),
-                            borderRadius: 24,
-                            onTap: () { _fsAutoHideTimer?.cancel(); setState(() => _showFsTopBar = false); },
-                            child: const Padding(padding: EdgeInsets.all(9), child: Icon(Icons.visibility_off, size: 18, color: Colors.white70)),
-                          ),
+                          TvFocusableCard(enableScale: _enableAnimations, focusNode: _fsTopNodes[5], backgroundColor: const Color(0xB3000000), borderRadius: 24, onTap: () { _fsAutoHideTimer?.cancel(); setState(() => _showFsTopBar = false); }, child: const Padding(padding: EdgeInsets.all(9), child: Icon(Icons.visibility_off, size: 18, color: Colors.white70))),
                         ],
                       ),
                     ),
@@ -1829,7 +1650,7 @@ class _HomeScreenState extends State<HomeScreen> {
               body: SafeArea(
                 child: Row(
                   children: [
-                    // Auto-Hiding Left Sidebar (Boundary-locked at top & bottom)
+                    // Auto-Hiding Left Sidebar
                     Focus(
                       canRequestFocus: false,
                       skipTraversal: true,
@@ -1885,25 +1706,18 @@ class _HomeScreenState extends State<HomeScreen> {
                                     iconColor: const Color(0xFFAB47BC),
                                     onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ZivoVodScreen(useHardwareDecoding: _useHardwareDecoding, initialContentType: 'series'))),
                                   ),
-                                  _buildSidebarItem(
-                                    icon: Icons.grid_view_rounded,
-                                    label: 'Multi-View (2×2)',
-                                    iconColor: const Color(0xFF00E676),
-                                    onTap: () {
-                                      if (!_hasProAccess) {
-                                        _openUpgradeDialog(highlightFeature: 'Multi-View (2×2 Screens)');
-                                        return;
-                                      }
-                                      final chMaps = channels.map((c) => {'name': c.name, 'url': c.url}).toList();
-                                      Navigator.push(context, MaterialPageRoute(builder: (_) => ZivoMultiViewScreen(channels: chMaps, useHardwareDecoding: _useHardwareDecoding)));
-                                    },
-                                  ),
                                   const Divider(color: Colors.white12, height: 16, indent: 12, endIndent: 12),
                                   if (_sidebarExpanded)
                                     const Padding(
                                       padding: EdgeInsets.fromLTRB(16, 2, 12, 4),
                                       child: Text('LIVE TV', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white38, letterSpacing: 1.2)),
                                     ),
+                                  _buildSidebarItem(
+                                    icon: Icons.grid_view_rounded,
+                                    label: 'Multi-View (2×2)',
+                                    iconColor: const Color(0xFF00E676),
+                                    onTap: _openMultiViewScreen,
+                                  ),
                                   ...List.generate(visibleSidebarCategories.length, (i) {
                                     final cat = visibleSidebarCategories[i];
                                     return _buildSidebarItem(
@@ -2099,6 +1913,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                     runSpacing: 8,
                                     children: [
                                       TvFocusableCard(enableScale: _enableAnimations, backgroundColor: const Color(0xFFE50914), borderRadius: 8, onTap: _enterFullScreen, child: const Padding(padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8), child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.fullscreen, size: 18), SizedBox(width: 6), Text('Fullscreen', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13))]))),
+                                      TvFocusableCard(enableScale: _enableAnimations, backgroundColor: const Color(0xFF282832), borderRadius: 8, onTap: _openMultiViewScreen, child: const Padding(padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8), child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.grid_view_rounded, size: 18, color: Color(0xFF00E676)), SizedBox(width: 5), Text('Multi-View', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13))]))),
                                       TvFocusableCard(
                                         enableScale: _enableAnimations,
                                         backgroundColor: const Color(0xFF282832),
@@ -2189,12 +2004,8 @@ class _TvFocusableCardState extends State<TvFocusableCard> {
       skipTraversal: true,
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent || event is KeyRepeatEvent) {
-          if (widget.blockDown && event.logicalKey == LogicalKeyboardKey.arrowDown) {
-            return KeyEventResult.handled;
-          }
-          if (widget.blockUp && event.logicalKey == LogicalKeyboardKey.arrowUp) {
-            return KeyEventResult.handled;
-          }
+          if (widget.blockDown && event.logicalKey == LogicalKeyboardKey.arrowDown) return KeyEventResult.handled;
+          if (widget.blockUp && event.logicalKey == LogicalKeyboardKey.arrowUp) return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
       },
