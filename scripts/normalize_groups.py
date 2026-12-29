@@ -6,6 +6,8 @@ GROUP_RE = re.compile(r'group-title="([^"]*)"')
 COUNTRY_ATTR_RE = re.compile(r'tvg-country="([^"]*)"')
 ID_COUNTRY_RE = re.compile(r'tvg-id="[^"]*\.([a-zA-Z]{2})(?:@|")')
 
+RES_RANK = {"4K": 0, "1080p": 1, "HD": 2, "SD": 3, "Auto": 4}
+
 
 def infer_country(name: str, group: str, fallback: str) -> str:
     s = f"{group.upper()} {name.upper()}"
@@ -30,6 +32,25 @@ def infer_country(name: str, group: str, fallback: str) -> str:
     if any(k in s for k in ("DE|", "GERMAN")):
         return "DE"
     return fallback if fallback else "OTHER"
+
+
+def infer_language(name: str, group: str, country: str) -> str:
+    s = f"{group.lower()} {name.lower()}"
+    if "urdu" in s or country == "PK":
+        return "Urdu"
+    if "arab" in s or country in ("AR", "SA", "EG", "AE", "QA", "KW"):
+        return "Arabic"
+    if "hindi" in s or "punjabi" in s or country == "IN":
+        return "Hindi"
+    if "spanish" in s or "latino" in s or country == "ES":
+        return "Spanish"
+    if "french" in s or country == "FR":
+        return "French"
+    if "turk" in s or country == "TR":
+        return "Turkish"
+    if "eng" in s or country in ("US", "UK", "CA", "AU"):
+        return "English"
+    return "Other"
 
 
 def map_category(raw_group: str) -> str:
@@ -71,9 +92,16 @@ def normalize_m3u(filepath: str) -> None:
         lines = [line.rstrip("\r\n") for line in f]
 
     header = "#EXTM3U"
-    top_4k = []
-    top_1080p = []
-    top_sports = []
+    top_buckets = {
+        "★ All 4K": [],
+        "★ All 1080p": [],
+        "★ All Sports": [],
+        "★ All US": [],
+        "★ All English": [],
+        "★ All Urdu": [],
+        "★ All Arabic": [],
+        "★ All Pakistan/India": [],
+    }
     country_entries = []
 
     current_extinf = None
@@ -106,45 +134,53 @@ def normalize_m3u(filepath: str) -> None:
             name = current_extinf[comma_idx + 1:].strip() if comma_idx != -1 else "Unknown"
 
             country = infer_country(name, raw_group_str, fallback_c)
+            language = infer_language(name, raw_group_str, country)
             category = map_category(raw_group_str)
             res = infer_resolution(name)
+            sort_key = (RES_RANK.get(res, 4), name.lower())
 
-            # 1. Generic top-level groups (no country filter)
+            # 1. Generic & preset top-level lists
             if res == "4K":
-                top_4k.append((name.lower(), set_group_title(current_extinf, "★ All 4K"), extra_lines, line))
+                top_buckets["★ All 4K"].append((sort_key, set_group_title(current_extinf, "★ All 4K"), extra_lines, line))
             elif res == "1080p":
-                top_1080p.append((name.lower(), set_group_title(current_extinf, "★ All 1080p"), extra_lines, line))
+                top_buckets["★ All 1080p"].append((sort_key, set_group_title(current_extinf, "★ All 1080p"), extra_lines, line))
 
             if category == "Sports":
-                top_sports.append((name.lower(), set_group_title(current_extinf, "★ All Sports"), extra_lines, line))
+                top_buckets["★ All Sports"].append((sort_key, set_group_title(current_extinf, "★ All Sports"), extra_lines, line))
+            if country == "US":
+                top_buckets["★ All US"].append((sort_key, set_group_title(current_extinf, "★ All US"), extra_lines, line))
+            if language == "English":
+                top_buckets["★ All English"].append((sort_key, set_group_title(current_extinf, "★ All English"), extra_lines, line))
+            if language == "Urdu":
+                top_buckets["★ All Urdu"].append((sort_key, set_group_title(current_extinf, "★ All Urdu"), extra_lines, line))
+            if language == "Arabic":
+                top_buckets["★ All Arabic"].append((sort_key, set_group_title(current_extinf, "★ All Arabic"), extra_lines, line))
+            if country in ("PK", "IN"):
+                top_buckets["★ All Pakistan/India"].append((sort_key, set_group_title(current_extinf, "★ All Pakistan/India"), extra_lines, line))
 
-            # 2. Country-specific group
-            country_group = f"{country} | {category} | {res}"
+            # 2. Consolidated Country | Category group (sorted by Resolution -> Title)
+            country_group = f"{country} | {category}"
             country_entries.append(
-                (country_group, name.lower(), set_group_title(current_extinf, country_group), extra_lines, line)
+                (country_group, sort_key, set_group_title(current_extinf, country_group), extra_lines, line)
             )
 
             current_extinf = None
             extra_lines = []
 
-    # Sort each bucket alphabetically by channel name (and country bucket by group then name)
-    top_4k.sort(key=lambda x: x[0])
-    top_1080p.sort(key=lambda x: x[0])
-    top_sports.sort(key=lambda x: x[0])
-    country_entries.sort(key=lambda x: (x[0], x[1]))
-
     with open(filepath, "w", encoding="utf-8") as f:
         f.write(header + "\n")
 
-        # Write generic top-level groups first
-        for bucket in (top_4k, top_1080p, top_sports):
+        # Write top-level preset groups in exact order
+        for group_name, bucket in top_buckets.items():
+            bucket.sort(key=lambda x: x[0])
             for _, extinf, extras, url in bucket:
                 f.write(extinf + "\n")
                 for ex in extras:
                     f.write(ex + "\n")
                 f.write(url + "\n")
 
-        # Write country-specific groups after
+        # Write consolidated Country | Category groups
+        country_entries.sort(key=lambda x: (x[0], x[1]))
         for _, _, extinf, extras, url in country_entries:
             f.write(extinf + "\n")
             for ex in extras:
