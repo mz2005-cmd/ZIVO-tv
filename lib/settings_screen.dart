@@ -463,8 +463,8 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
               final prefs = await SharedPreferences.getInstance();
               final raw = prefs.getString(kSharedCustomPlaylistsKey);
               final list = raw != null && raw.isNotEmpty
-                  ? List>.from(jsonDecode(raw) as List)
-                  : >[];
+                  ? List.from(jsonDecode(raw) as List)
+                  : [];
               final id = 'custom_${DateTime.now().millisecondsSinceEpoch}';
               list.add({'id': id, 'name': name, 'url': url});
               await prefs.setString(kSharedCustomPlaylistsKey, jsonEncode(list));
