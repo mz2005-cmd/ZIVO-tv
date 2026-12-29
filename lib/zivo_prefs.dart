@@ -170,8 +170,8 @@ class ZivoPrefs {
     try {
       final decoded = jsonDecode(raw) as List<dynamic>;
       final saved = decoded
-          .whereType>()
-          .map(HomeSectionConfig.fromJson)
+          .whereType()
+          .map((e) => HomeSectionConfig.fromJson(Map<String, dynamic>.from(e)))
           .where((s) => s.id.isNotEmpty)
           .toList();
 
@@ -202,7 +202,7 @@ class ZivoPrefs {
 
   // ---------------- CONTINUE WATCHING / PROGRESS ----------------
 
-  static Future> _loadProgressMap() async {
+  static Future _loadProgressMap() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_watchProgressKey);
     if (raw == null || raw.isEmpty) return {};
@@ -319,8 +319,8 @@ class ZivoPrefs {
     try {
       final decoded = jsonDecode(raw) as Map<String, dynamic>;
       final items = decoded.values
-          .whereType>()
-          .map(WatchedChannelStat.fromJson)
+          .whereType()
+          .map((e) => WatchedChannelStat.fromJson(Map<String, dynamic>.from(e)))
           .toList()
         ..sort((a, b) {
           final byCount = b.count.compareTo(a.count);
