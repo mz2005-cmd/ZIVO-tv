@@ -104,15 +104,22 @@ def normalize_m3u(filepath: str, latencies: dict[str, int]) -> None:
         lines = [line.rstrip("\r\n") for line in f]
 
     header = "#EXTM3U"
+
+    # Numbered prefixes guarantee top placement in BOTH Playlist Order and A-Z Sort
     top_buckets = {
-        "★ All 4K": [],
-        "★ All 1080p": [],
-        "★ All Sports": [],
-        "★ All US": [],
-        "★ All English": [],
-        "★ All Urdu": [],
-        "★ All Arabic": [],
-        "★ All Pakistan/India": [],
+        "01 ★ All 4K": [],
+        "02 ★ All 1080p": [],
+        "03 ★ All Sports": [],
+        "04 ★ All Movies": [],
+        "05 ★ All Kids": [],
+        "06 ★ All Entertainment": [],
+        "07 ★ All News": [],
+        "08 ★ All Music": [],
+        "09 ★ All US": [],
+        "10 ★ All English": [],
+        "11 ★ All Urdu": [],
+        "12 ★ All Arabic": [],
+        "13 ★ All Pakistan/India": [],
     }
     country_entries = []
 
@@ -151,29 +158,41 @@ def normalize_m3u(filepath: str, latencies: dict[str, int]) -> None:
             res = infer_resolution(name)
             latency_ms = latencies.get(line, 9999)
 
-            # Sort order: Resolution -> Fastest Response (ms) -> Title (A-Z)
+            # Sort order inside every group: Resolution -> Fastest Response (ms) -> Title (A-Z)
             sort_key = (RES_RANK.get(res, 4), latency_ms, name.lower())
 
-            # 1. Generic & preset top-level lists
+            # 1. Global Resolution Presets
             if res == "4K":
-                top_buckets["★ All 4K"].append((sort_key, set_group_title(current_extinf, "★ All 4K"), extra_lines, line))
+                top_buckets["01 ★ All 4K"].append((sort_key, set_group_title(current_extinf, "01 ★ All 4K"), extra_lines, line))
             elif res == "1080p":
-                top_buckets["★ All 1080p"].append((sort_key, set_group_title(current_extinf, "★ All 1080p"), extra_lines, line))
+                top_buckets["02 ★ All 1080p"].append((sort_key, set_group_title(current_extinf, "02 ★ All 1080p"), extra_lines, line))
 
-            if category == "Sports":
-                top_buckets["★ All Sports"].append((sort_key, set_group_title(current_extinf, "★ All Sports"), extra_lines, line))
+            # 2. Global Category Presets (no country filter)
+            category_bucket_map = {
+                "Sports": "03 ★ All Sports",
+                "Movies": "04 ★ All Movies",
+                "Kids": "05 ★ All Kids",
+                "Entertainment": "06 ★ All Entertainment",
+                "News": "07 ★ All News",
+                "Music": "08 ★ All Music",
+            }
+            cat_bucket = category_bucket_map.get(category)
+            if cat_bucket:
+                top_buckets[cat_bucket].append((sort_key, set_group_title(current_extinf, cat_bucket), extra_lines, line))
+
+            # 3. Global Region / Language Presets
             if country == "US":
-                top_buckets["★ All US"].append((sort_key, set_group_title(current_extinf, "★ All US"), extra_lines, line))
+                top_buckets["09 ★ All US"].append((sort_key, set_group_title(current_extinf, "09 ★ All US"), extra_lines, line))
             if language == "English":
-                top_buckets["★ All English"].append((sort_key, set_group_title(current_extinf, "★ All English"), extra_lines, line))
+                top_buckets["10 ★ All English"].append((sort_key, set_group_title(current_extinf, "10 ★ All English"), extra_lines, line))
             if language == "Urdu":
-                top_buckets["★ All Urdu"].append((sort_key, set_group_title(current_extinf, "★ All Urdu"), extra_lines, line))
+                top_buckets["11 ★ All Urdu"].append((sort_key, set_group_title(current_extinf, "11 ★ All Urdu"), extra_lines, line))
             if language == "Arabic":
-                top_buckets["★ All Arabic"].append((sort_key, set_group_title(current_extinf, "★ All Arabic"), extra_lines, line))
+                top_buckets["12 ★ All Arabic"].append((sort_key, set_group_title(current_extinf, "12 ★ All Arabic"), extra_lines, line))
             if country in ("PK", "IN"):
-                top_buckets["★ All Pakistan/India"].append((sort_key, set_group_title(current_extinf, "★ All Pakistan/India"), extra_lines, line))
+                top_buckets["13 ★ All Pakistan/India"].append((sort_key, set_group_title(current_extinf, "13 ★ All Pakistan/India"), extra_lines, line))
 
-            # 2. Consolidated Country | Category group
+            # 4. Consolidated Country | Category group
             country_group = f"{country} | {category}"
             country_entries.append(
                 (country_group, sort_key, set_group_title(current_extinf, country_group), extra_lines, line)
@@ -185,8 +204,8 @@ def normalize_m3u(filepath: str, latencies: dict[str, int]) -> None:
     with open(filepath, "w", encoding="utf-8") as f:
         f.write(header + "\n")
 
-        # Write top-level preset groups in exact order
-        for group_name, bucket in top_buckets.items():
+        # Write top-level preset groups in exact numbered order
+        for _, bucket in top_buckets.items():
             bucket.sort(key=lambda x: x[0])
             for _, extinf, extras, url in bucket:
                 f.write(extinf + "\n")
