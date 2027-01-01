@@ -8,6 +8,10 @@ const String kPlexServerUrlPref = 'zivo_plex_server_url';
 const String kPlexServerNamePref = 'zivo_plex_server_name';
 const String kPlexClientIdPref = 'zivo_plex_client_id';
 
+typedef PlexStringMap = Map<String, String>;
+typedef PlexServerList = List<PlexServerInfo>;
+typedef PlexMediaList = List<PlexMediaItem>;
+
 class PlexPin {
   final int id;
   final String code;
@@ -69,7 +73,7 @@ class PlexService {
     return id;
   }
 
-  static Future> _plexHeaders({
+  static Future<PlexStringMap> _plexHeaders({
     String? token,
     String? sessionId,
   }) async {
@@ -93,7 +97,7 @@ class PlexService {
     return token.isNotEmpty && server.isNotEmpty;
   }
 
-  static Future> getSavedConfig() async {
+  static Future<PlexStringMap> getSavedConfig() async {
     final prefs = await SharedPreferences.getInstance();
     return {
       'token': (prefs.getString(kPlexTokenPref) ?? '').trim(),
@@ -102,7 +106,7 @@ class PlexService {
     };
   }
 
-  static Future<void> saveConfig({
+  static Future<bool> saveConfig({
     required String token,
     required String serverUrl,
     required String serverName,
@@ -111,13 +115,15 @@ class PlexService {
     await prefs.setString(kPlexTokenPref, token.trim());
     await prefs.setString(kPlexServerUrlPref, serverUrl.trim().replaceAll(RegExp(r'/+$'), ''));
     await prefs.setString(kPlexServerNamePref, serverName.trim());
+    return true;
   }
 
-  static Future<void> clearConfig() async {
+  static Future<bool> clearConfig() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(kPlexTokenPref);
     await prefs.remove(kPlexServerUrlPref);
     await prefs.remove(kPlexServerNamePref);
+    return true;
   }
 
   /// Step 1 of plex.tv/link PIN login
@@ -128,7 +134,7 @@ class PlexService {
     if (resp.statusCode != 200 && resp.statusCode != 201) {
       throw Exception('Plex PIN request failed (HTTP ${resp.statusCode})');
     }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final data = jsonDecode(resp.body) as Map;
     final id = (data['id'] as num?)?.toInt() ?? 0;
     final code = (data['code'] ?? '').toString().trim();
     if (id == 0 || code.isEmpty) {
@@ -143,13 +149,13 @@ class PlexService {
     final uri = Uri.parse('https://plex.tv/api/v2/pins/$pinId');
     final resp = await http.get(uri, headers: headers).timeout(const Duration(seconds: 10));
     if (resp.statusCode != 200) return null;
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final data = jsonDecode(resp.body) as Map;
     final token = (data['authToken'] ?? '').toString().trim();
     return token.isEmpty ? null : token;
   }
 
   /// Step 3: Discover all Plex Media Servers accessible to this account
-  static Future<List<PlexServerInfo>> discoverServers(String accountToken) async {
+  static Future<PlexServerList> discoverServers(String accountToken) async {
     final headers = await _plexHeaders(token: accountToken);
     final uri = Uri.parse('https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1');
     final resp = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
@@ -216,7 +222,7 @@ class PlexService {
   }
 
   /// Fetch Movies ('movie') or TV Shows ('show') from all matching Plex libraries
-  static Future<List<PlexMediaItem>> fetchLibraryItems({
+  static Future<PlexMediaList> fetchLibraryItems({
     required String type,
     int limit = 200,
   }) async {
@@ -290,7 +296,7 @@ class PlexService {
   }
 
   /// Fetch Seasons for a TV Show, or Episodes for a Season
-  static Future<List<PlexMediaItem>> fetchChildren(String parentRatingKey) async {
+  static Future<PlexMediaList> fetchChildren(String parentRatingKey) async {
     final cfg = await getSavedConfig();
     final server = cfg['serverUrl'] ?? '';
     final token = cfg['token'] ?? '';
@@ -342,19 +348,19 @@ class PlexService {
   }
 
   /// Sync live playback progress back to Plex (updates Continue Watching & Tautulli)
-  static Future<void> reportTimeline({
+  static Future<bool> reportTimeline({
     required String ratingKey,
-    required String state, // 'playing', 'paused', 'stopped'
+    required String state,
     required int timeMs,
     required int durationMs,
     String? sessionId,
   }) async {
-    if (ratingKey.isEmpty) return;
+    if (ratingKey.isEmpty) return false;
     try {
       final cfg = await getSavedConfig();
       final server = cfg['serverUrl'] ?? '';
       final token = cfg['token'] ?? '';
-      if (server.isEmpty || token.isEmpty) return;
+      if (server.isEmpty || token.isEmpty) return false;
 
       final headers = await _plexHeaders(token: token, sessionId: sessionId);
       final keyParam = Uri.encodeComponent('/library/metadata/$ratingKey');
@@ -363,23 +369,29 @@ class PlexService {
         '&state=$state&time=$timeMs&duration=$durationMs',
       );
       await http.get(uri, headers: headers).timeout(const Duration(seconds: 6));
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Mark a Plex movie or episode as watched (>= 90% completed)
-  static Future<void> scrobble(String ratingKey) async {
-    if (ratingKey.isEmpty) return;
+  static Future<bool> scrobble(String ratingKey) async {
+    if (ratingKey.isEmpty) return false;
     try {
       final cfg = await getSavedConfig();
       final server = cfg['serverUrl'] ?? '';
       final token = cfg['token'] ?? '';
-      if (server.isEmpty || token.isEmpty) return;
+      if (server.isEmpty || token.isEmpty) return false;
 
       final headers = await _plexHeaders(token: token);
       final uri = Uri.parse(
         '$server/:/scrobble?identifier=com.plexapp.plugins.library&key=$ratingKey',
       );
       await http.get(uri, headers: headers).timeout(const Duration(seconds: 6));
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 }
