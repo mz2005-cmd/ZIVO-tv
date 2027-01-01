@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -385,6 +386,23 @@ class _HomeScreenState extends State<HomeScreen> {
     _initAppData();
   }
 
+  Future<void> _shutdownApp() async {
+    _fsAutoHideTimer?.cancel();
+    _sleepTimer?.cancel();
+    _reconnectTimer?.cancel();
+    for (final sub in _playerSubs) {
+      sub.cancel();
+    }
+    _playerSubs.clear();
+    try {
+      await _player.stop();
+    } catch (_) {}
+    try {
+      await _player.dispose();
+    } catch (_) {}
+    exit(0);
+  }
+
   void _initPlayerEngine({required bool hardwareAcceleration}) {
     for (final sub in _playerSubs) {
       sub.cancel();
@@ -743,7 +761,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     return '';
   }
-  
+
   Future<void> _loadPlaylist() async {
     setState(() {
       _isLoading = true;
@@ -945,6 +963,7 @@ class _HomeScreenState extends State<HomeScreen> {
           onOpenSeries: _openSeriesPage,
           onOpenSearch: _openGlobalSearchScreen,
           onOpenSettings: _openApolloSettingsScreen,
+          onExitApp: _shutdownApp,
         ),
       ),
     );
@@ -1322,8 +1341,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (minutes > 0) {
       _sleepTimer = Timer(Duration(minutes: minutes), () {
         if (mounted) {
-          _player.stop();
-          SystemNavigator.pop();
+          _shutdownApp();
         }
       });
     }
@@ -1399,11 +1417,11 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1A1A20),
         title: Row(children: [Icon(Icons.exit_to_app, color: _accentColor), const SizedBox(width: 10), const Text('Exit ZIVO?', style: TextStyle(fontWeight: FontWeight.bold))]),
-        content: const Text('Are you sure you want to close ZIVO and return to your TV home screen?'),
+        content: const Text('This will stop active streams and completely close ZIVO to free memory.'),
         actions: [
           TvFocusableCard(autofocus: true, backgroundColor: const Color(0xFF2B2B33), borderRadius: 8, onTap: () => Navigator.pop(ctx), child: const Padding(padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10), child: Text('Continue Watching', style: TextStyle(fontWeight: FontWeight.bold)))),
           const SizedBox(width: 8),
-          TvFocusableCard(backgroundColor: _accentColor, borderRadius: 8, onTap: () { Navigator.pop(ctx); SystemNavigator.pop(); }, child: const Padding(padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10), child: Text('Exit App', style: TextStyle(fontWeight: FontWeight.bold)))),
+          TvFocusableCard(backgroundColor: _accentColor, borderRadius: 8, onTap: () { Navigator.pop(ctx); _shutdownApp(); }, child: const Padding(padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10), child: Text('Exit App', style: TextStyle(fontWeight: FontWeight.bold)))),
         ],
       ),
     );
@@ -2283,7 +2301,8 @@ class _HomeScreenState extends State<HomeScreen> {
         } else if (_isFullScreen) {
           _exitFullScreen();
         } else {
-          _openExitConfirmDialog();
+          _player.pause();
+          _openHomeDashboard();
         }
       },
       child: _isFullScreen && _playingChannel != null
