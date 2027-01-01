@@ -121,6 +121,7 @@ class TvChannel {
   final String name;
   final String url;
   final String logo;
+  final String tvgId;
   final String category;
   final String groupTitle;
   final String countryCode;
@@ -131,6 +132,7 @@ class TvChannel {
     required this.name,
     required this.url,
     required this.logo,
+    this.tvgId = '',
     required this.category,
     required this.groupTitle,
     required this.countryCode,
@@ -220,12 +222,14 @@ List<TvChannel> parseM3uPlaylist(String rawText) {
   final lines = rawText.split('\n');
 
   final logoRegex = RegExp(r'tvg-logo="([^"]*)"');
+  final tvgIdRegex = RegExp(r'tvg-id="([^"]*)"');
   final groupRegex = RegExp(r'group-title="([^"]*)"');
   final countryAttrRegex = RegExp(r'tvg-country="([^"]*)"');
   final idCountryRegex = RegExp(r'tvg-id="[^"]*\.([a-zA-Z]{2})(?:@|")');
 
   String? currentName;
   String currentLogo = '';
+  String currentTvgId = '';
   String currentGroup = '';
   String currentCountry = 'OTHER';
 
@@ -235,6 +239,7 @@ List<TvChannel> parseM3uPlaylist(String rawText) {
 
     if (line.startsWith('#EXTINF')) {
       currentLogo = logoRegex.firstMatch(line)?.group(1) ?? '';
+      currentTvgId = (tvgIdRegex.firstMatch(line)?.group(1) ?? '').trim();
       currentGroup = (groupRegex.firstMatch(line)?.group(1) ?? '').trim();
 
       final attrCountry = countryAttrRegex.firstMatch(line)?.group(1)?.trim().toUpperCase();
@@ -252,6 +257,7 @@ List<TvChannel> parseM3uPlaylist(String rawText) {
           name: currentName,
           url: line,
           logo: currentLogo,
+          tvgId: currentTvgId,
           category: _mapGroupToCategory(currentGroup),
           groupTitle: currentGroup.isEmpty ? 'General' : currentGroup,
           countryCode: currentCountry,
@@ -324,6 +330,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<PlaylistSource> _customPlaylists = [];
   PlaylistSource _activePlaylist = kPresetPlaylists[0];
   List<TvChannel> _allChannels = [];
+  Map _epgSchedule = {};
   Set<String> _favoriteUrls = {};
   List<String> _historyUrls = [];
   Set<String> _hiddenUrls = {};
@@ -555,6 +562,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _accentColor = resolveZivoAccent(prefs.getString(kPrefAccentColor) ?? 'red');
     });
 
+    _loadEpgData();
     await _loadPlaylist();
 
     if (mounted && defaultHome == 'home') {
@@ -705,6 +713,37 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _loadEpgData() async {
+    try {
+      final resp = await http
+          .get(Uri.parse('$kCleanPlaylistBase/epg.json'))
+          .timeout(const Duration(seconds: 20));
+      if (resp.statusCode == 200 && mounted) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map) {
+          setState(() => _epgSchedule = decoded);
+        }
+      }
+    } catch (_) {}
+  }
+
+  String _getCurrentProgram(TvChannel ch) {
+    if (ch.tvgId.isEmpty || _epgSchedule.isEmpty) return '';
+    final list = _epgSchedule[ch.tvgId];
+    if (list is! List) return '';
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    for (final entry in list) {
+      if (entry is List && entry.length >= 3) {
+        final start = (entry[0] as num?)?.toInt() ?? 0;
+        final stop = (entry[1] as num?)?.toInt() ?? 0;
+        if (nowSec >= start && nowSec < stop) {
+          return (entry[2] ?? '').toString();
+        }
+      }
+    }
+    return '';
+  }
+  
   Future<void> _loadPlaylist() async {
     setState(() {
       _isLoading = true;
@@ -2087,7 +2126,17 @@ class _HomeScreenState extends State<HomeScreen> {
                               decoration: BoxDecoration(color: const Color(0x99000000), borderRadius: BorderRadius.circular(20)),
                               child: Row(
                                 children: [
-                                  Expanded(child: Text(ch.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold))),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(ch.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                                        if (_getCurrentProgram(ch).isNotEmpty)
+                                          Text('Now: ${_getCurrentProgram(ch)}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: Colors.cyanAccent)),
+                                      ],
+                                    ),
+                                  ),
                                   const SizedBox(width: 8),
                                   Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2), decoration: BoxDecoration(color: _accentColor, borderRadius: BorderRadius.circular(6)), child: Text(_liveResolutionLabel(), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold))),
                                 ],
@@ -2131,6 +2180,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final ch = orderedList[index];
     final isPlaying = _playingChannel?.url == ch.url && _playingIndex == index;
     final isFav = _favoriteUrls.contains(ch.url);
+    final nowTitle = _getCurrentProgram(ch);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
@@ -2161,7 +2211,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(ch.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
-                    Text('${ch.groupTitle} • ${ch.advertisedQuality}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                    Text(
+                      nowTitle.isNotEmpty ? 'Now: $nowTitle' : '${ch.groupTitle} • ${ch.advertisedQuality}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11, color: nowTitle.isNotEmpty ? Colors.cyanAccent : Colors.white54),
+                    ),
                   ],
                 ),
               ),
@@ -2493,6 +2548,16 @@ class _HomeScreenState extends State<HomeScreen> {
                                     ],
                                   ),
                                   const SizedBox(height: 4),
+                                  if (_getCurrentProgram(_playingChannel!).isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 3),
+                                      child: Text(
+                                        'Now Playing: ${_getCurrentProgram(_playingChannel!)}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.cyanAccent),
+                                      ),
+                                    ),
                                   Text('${_playingChannel!.groupTitle}  •  Decoder: ${_useHardwareDecoding ? "Hardware" : "Software"}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: Colors.white60)),
                                   const Spacer(),
                                   Wrap(
