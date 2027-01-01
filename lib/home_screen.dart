@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -14,6 +15,7 @@ class ZivoHomeScreen extends StatefulWidget {
   final VoidCallback onOpenSeries;
   final VoidCallback onOpenSearch;
   final VoidCallback onOpenSettings;
+  final Future<void> Function()? onExitApp;
 
   const ZivoHomeScreen({
     super.key,
@@ -24,6 +26,7 @@ class ZivoHomeScreen extends StatefulWidget {
     required this.onOpenSeries,
     required this.onOpenSearch,
     required this.onOpenSettings,
+    this.onExitApp,
   });
 
   @override
@@ -32,6 +35,7 @@ class ZivoHomeScreen extends StatefulWidget {
 
 class _ZivoHomeScreenState extends State<ZivoHomeScreen> {
   bool _isLoading = true;
+  bool _exitDialogOpen = false;
   List<HomeSectionConfig> _sections = [];
   List<WatchProgressItem> _continueMovies = [];
   List<WatchProgressItem> _continueSeries = [];
@@ -43,6 +47,44 @@ class _ZivoHomeScreenState extends State<ZivoHomeScreen> {
   void initState() {
     super.initState();
     _loadDashboard();
+  }
+
+  Future<void> _confirmExitApp() async {
+    if (_exitDialogOpen || !mounted) return;
+    _exitDialogOpen = true;
+
+    final shouldExit = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF151C2C),
+        title: const Text('Exit ZIVO?', style: TextStyle(color: Colors.white)),
+        content: const Text(
+          'This will stop active streams and completely close ZIVO to free memory.',
+          style: TextStyle(color: Colors.white70),
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFE50914)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Exit App'),
+          ),
+        ],
+      ),
+    );
+
+    _exitDialogOpen = false;
+    if (shouldExit == true) {
+      if (widget.onExitApp != null) {
+        await widget.onExitApp!();
+      } else {
+        exit(0);
+      }
+    }
   }
 
   Future<void> _loadDashboard() async {
@@ -353,67 +395,75 @@ class _ZivoHomeScreenState extends State<ZivoHomeScreen> {
   Widget build(BuildContext context) {
     final enabledSections = _sections.where((s) => s.enabled).toList();
 
-    return Scaffold(
-      backgroundColor: const Color(0xFF0B101D),
-      body: SafeArea(
-        child: Column(
-          children: [
-            // Top Navigation & Quick Actions
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-              color: const Color(0xFF0E1525),
-              child: Row(
-                children: [
-                  const Text(
-                    'ZIVO',
-                    style: TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 2,
-                      color: Color(0xFFE50914),
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _confirmExitApp();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0B101D),
+        body: SafeArea(
+          child: Column(
+            children: [
+              // Top Navigation & Quick Actions
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                color: const Color(0xFF0E1525),
+                child: Row(
+                  children: [
+                    const Text(
+                      'ZIVO',
+                      style: TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 2,
+                        color: Color(0xFFE50914),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 24),
-                  _HomePill(autofocus: true, icon: Icons.live_tv, label: 'Live TV', onTap: widget.onOpenLiveTv),
-                  const SizedBox(width: 10),
-                  _HomePill(icon: Icons.movie, label: 'Movies', onTap: widget.onOpenMovies),
-                  const SizedBox(width: 10),
-                  _HomePill(icon: Icons.tv, label: 'TV Shows', onTap: widget.onOpenSeries),
-                  const SizedBox(width: 10),
-                  _HomePill(icon: Icons.search, label: 'Search', onTap: widget.onOpenSearch),
-                  const Spacer(),
-                  _HomePill(icon: Icons.tune, label: 'Customize Home', onTap: _openCustomizeDialog),
-                  const SizedBox(width: 10),
-                  _HomePill(icon: Icons.settings, label: 'Settings', onTap: widget.onOpenSettings),
-                ],
+                    const SizedBox(width: 24),
+                    _HomePill(autofocus: true, icon: Icons.live_tv, label: 'Live TV', onTap: widget.onOpenLiveTv),
+                    const SizedBox(width: 10),
+                    _HomePill(icon: Icons.movie, label: 'Movies', onTap: widget.onOpenMovies),
+                    const SizedBox(width: 10),
+                    _HomePill(icon: Icons.tv, label: 'TV Shows', onTap: widget.onOpenSeries),
+                    const SizedBox(width: 10),
+                    _HomePill(icon: Icons.search, label: 'Search', onTap: widget.onOpenSearch),
+                    const Spacer(),
+                    _HomePill(icon: Icons.tune, label: 'Customize Home', onTap: _openCustomizeDialog),
+                    const SizedBox(width: 10),
+                    _HomePill(icon: Icons.settings, label: 'Settings', onTap: widget.onOpenSettings),
+                  ],
+                ),
               ),
-            ),
 
-            // Dashboard Rows
-            Expanded(
-              child: _isLoading
-                  ? const Center(child: CircularProgressIndicator(color: Color(0xFFE50914)))
-                  : ListView(
-                      padding: const EdgeInsets.symmetric(vertical: 18),
-                      children: [
-                        ...enabledSections.map(_buildSection),
-                        if (_continueMovies.isEmpty &&
-                            _continueSeries.isEmpty &&
-                            _topChannels.isEmpty &&
-                            _trendingVod.isEmpty)
-                          const Padding(
-                            padding: EdgeInsets.all(40),
-                            child: Center(
-                              child: Text(
-                                'Start watching Live TV, Movies, or Series to populate your Home Dashboard.',
-                                style: TextStyle(color: Colors.white60, fontSize: 16),
+              // Dashboard Rows
+              Expanded(
+                child: _isLoading
+                    ? const Center(child: CircularProgressIndicator(color: Color(0xFFE50914)))
+                    : ListView(
+                        padding: const EdgeInsets.symmetric(vertical: 18),
+                        children: [
+                          ...enabledSections.map(_buildSection),
+                          if (_continueMovies.isEmpty &&
+                              _continueSeries.isEmpty &&
+                              _topChannels.isEmpty &&
+                              _trendingVod.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.all(40),
+                              child: Center(
+                                child: Text(
+                                  'Start watching Live TV, Movies, or Series to populate your Home Dashboard.',
+                                  style: TextStyle(color: Colors.white60, fontSize: 16),
+                                ),
                               ),
                             ),
-                          ),
-                      ],
-                    ),
-            ),
-          ],
+                        ],
+                      ),
+              ),
+            ],
+          ),
         ),
       ),
     );
