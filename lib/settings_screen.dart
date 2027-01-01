@@ -44,6 +44,8 @@ const String kSharedXtreamServerKey = 'zivo_xtream_vod_server';
 const String kSharedXtreamUserKey = 'zivo_xtream_vod_user';
 const String kSharedXtreamPassKey = 'zivo_xtream_vod_pass';
 const String kSharedXtreamNameKey = 'zivo_xtream_vod_name';
+const String kSharedStalkerPortalKey = 'zivo_stalker_portal';
+const String kSharedStalkerMacKey = 'zivo_stalker_mac';
 
 Color resolveZivoAccent(String key) {
   switch (key) {
@@ -132,6 +134,8 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
   String _xtreamServer = '';
   String _xtreamUser = '';
   String _xtreamPass = '';
+  String _stalkerPortal = '';
+  String _stalkerMac = '';
 
   String _installedVersion = '1.0.0';
   String _installedBuild = '1';
@@ -197,6 +201,8 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
       _xtreamServer = prefs.getString(kSharedXtreamServerKey) ?? '';
       _xtreamUser = prefs.getString(kSharedXtreamUserKey) ?? '';
       _xtreamPass = prefs.getString(kSharedXtreamPassKey) ?? '';
+      _stalkerPortal = prefs.getString(kSharedStalkerPortalKey) ?? '';
+      _stalkerMac = prefs.getString(kSharedStalkerMacKey) ?? '';
       _installedVersion = version;
       _installedBuild = buildNum;
     });
@@ -436,6 +442,94 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
               _showSnack('Xtream Codes credentials saved.');
             },
             child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------- STALKER / MAG PORTAL DIALOG ----------------
+
+  Future<void> _openStalkerDialog() async {
+    final nameCtrl = TextEditingController(text: 'Stalker Portal');
+    final portalCtrl = TextEditingController(text: _stalkerPortal);
+    final macCtrl = TextEditingController(text: _stalkerMac);
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF151C2C),
+        title: const Text('Add Stalker / MAG Portal', style: TextStyle(color: Colors.white)),
+        content: SizedBox(
+          width: 440,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  autofocus: true,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    labelText: 'Playlist Label',
+                    labelStyle: TextStyle(color: Colors.white60),
+                  ),
+                ),
+                TextField(
+                  controller: portalCtrl,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    labelText: 'Portal URL (http://server:port/c/)',
+                    labelStyle: TextStyle(color: Colors.white60),
+                  ),
+                ),
+                TextField(
+                  controller: macCtrl,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    labelText: 'MAC Address (00:1A:79:XX:XX:XX)',
+                    labelStyle: TextStyle(color: Colors.white60),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: resolveZivoAccent(_accentColor)),
+            onPressed: () async {
+              final name = nameCtrl.text.trim().isEmpty ? 'Stalker Portal' : nameCtrl.text.trim();
+              final portal = portalCtrl.text.trim();
+              final mac = macCtrl.text.trim().toUpperCase();
+              if (portal.isEmpty || mac.isEmpty) return;
+
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString(kSharedStalkerPortalKey, portal);
+              await prefs.setString(kSharedStalkerMacKey, mac);
+
+              final raw = prefs.getString(kSharedCustomPlaylistsKey);
+              final list = raw != null && raw.isNotEmpty
+                  ? List.from(jsonDecode(raw) as List)
+                  : [];
+              final id = 'stalker_${DateTime.now().millisecondsSinceEpoch}';
+              final encodedUrl = 'stalker://${Uri.encodeComponent(portal)}|${Uri.encodeComponent(mac)}';
+              list.add({'id': id, 'name': name, 'url': encodedUrl});
+              await prefs.setString(kSharedCustomPlaylistsKey, jsonEncode(list));
+
+              if (mounted) {
+                setState(() {
+                  _stalkerPortal = portal;
+                  _stalkerMac = mac;
+                });
+              }
+              await widget.onPlaylistsUpdated(id);
+              widget.onSettingsChanged();
+              if (ctx.mounted) Navigator.pop(ctx);
+              _showSnack('Added Stalker Portal "$name".');
+            },
+            child: const Text('Add & Load'),
           ),
         ],
       ),
@@ -825,6 +919,14 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
               title: 'Xtream Codes Account',
               subtitle: _xtreamServer.isEmpty ? 'Not configured' : '$_xtreamName ($_xtreamServer)',
               onTap: _openXtreamDialog,
+            ),
+            _SettingsRow(
+              icon: Icons.router,
+              title: 'Add Stalker / MAG Portal',
+              subtitle: _stalkerPortal.isEmpty
+                  ? 'Connect using Portal URL & MAC address'
+                  : 'Last added: $_stalkerPortal ($_stalkerMac)',
+              onTap: _openStalkerDialog,
             ),
             _SettingsRow(
               icon: Icons.movie_filter,
