@@ -36,6 +36,7 @@ class VodEpisode {
   final String thumbUrl;
   final String plot;
   final String duration;
+  final int viewOffsetSec;
 
   const VodEpisode({
     required this.id,
@@ -45,6 +46,7 @@ class VodEpisode {
     this.thumbUrl = '',
     this.plot = '',
     this.duration = '',
+    this.viewOffsetSec = 0,
   });
 }
 
@@ -73,6 +75,7 @@ class VodItem {
   final String streamUrl;
   final String categoryId;
   final int addedTimestamp;
+  final int viewOffsetSec;
 
   const VodItem({
     required this.id,
@@ -87,6 +90,7 @@ class VodItem {
     required this.streamUrl,
     this.categoryId = '',
     this.addedTimestamp = 0,
+    this.viewOffsetSec = 0,
   });
 
   Map<String, dynamic> toJson() => {
@@ -102,6 +106,7 @@ class VodItem {
         'streamUrl': streamUrl,
         'categoryId': categoryId,
         'addedTimestamp': addedTimestamp,
+        'viewOffsetSec': viewOffsetSec,
       };
 
   factory VodItem.fromJson(Map<String, dynamic> j) => VodItem(
@@ -117,6 +122,7 @@ class VodItem {
         streamUrl: j['streamUrl'] as String? ?? '',
         categoryId: j['categoryId'] as String? ?? '',
         addedTimestamp: (j['addedTimestamp'] as num?)?.toInt() ?? 0,
+        viewOffsetSec: (j['viewOffsetSec'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -291,6 +297,7 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
               streamUrl: m.streamUrl,
               categoryId: 'ALL',
               addedTimestamp: m.addedAt,
+              viewOffsetSec: m.viewOffsetMs ~/ 1000,
             ))
         .toList();
 
@@ -723,6 +730,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
             url: ep.streamUrl,
             thumbUrl: ep.posterUrl,
             plot: ep.synopsis,
+            viewOffsetSec: ep.viewOffsetMs ~/ 1000,
           ));
         }
       }
@@ -835,6 +843,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
     required String url,
     required String title,
     int startSec = 0,
+    String plexRatingKey = '',
     List<VodEpisode> episodes = const [],
     int episodeIndex = 0,
   }) async {
@@ -850,19 +859,26 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
           streamUrl: url,
           useHardwareDecoding: widget.useHardwareDecoding,
           startPositionSec: startSec,
+          plexRatingKey: plexRatingKey,
           episodes: episodes,
           initialEpisodeIndex: episodeIndex,
         ),
       ),
     );
     _loadResumeProgress();
+    if (widget.item.mediaType == 'series' && widget.item.sourceType == 'plex') {
+      _loadPlexEpisodes();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final hasResume = _savedProgress != null && _savedProgress!.positionSec >= 10;
+    final localSec = _savedProgress?.positionSec ?? 0;
+    final plexSec = widget.item.sourceType == 'plex' ? widget.item.viewOffsetSec : 0;
+    final effectiveResumeSec = localSec > plexSec ? localSec : plexSec;
+    final hasResume = effectiveResumeSec >= 10;
     final resumeLabel = hasResume
-        ? 'Resume From ${ZivoPrefs.formatTimestamp(_savedProgress!.positionSec)}'
+        ? 'Resume From ${ZivoPrefs.formatTimestamp(effectiveResumeSec)}'
         : 'Play Now';
 
     return Scaffold(
@@ -947,7 +963,8 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
                                 onTap: () => _launchPlayer(
                                   url: widget.item.streamUrl,
                                   title: widget.item.title,
-                                  startSec: hasResume ? _savedProgress!.positionSec : 0,
+                                  startSec: hasResume ? effectiveResumeSec : 0,
+                                  plexRatingKey: widget.item.sourceType == 'plex' ? widget.item.rawId : '',
                                 ),
                               ),
                             if (hasResume && widget.item.streamUrl.isNotEmpty)
@@ -958,6 +975,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
                                   url: widget.item.streamUrl,
                                   title: widget.item.title,
                                   startSec: 0,
+                                  plexRatingKey: widget.item.sourceType == 'plex' ? widget.item.rawId : '',
                                 ),
                               ),
                             _VodPill(
@@ -1047,12 +1065,17 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
                     separatorBuilder: (_, __) => const SizedBox(height: 8),
                     itemBuilder: (_, idx) {
                       final ep = _episodes[idx];
+                      final resumeSuffix = ep.viewOffsetSec >= 10
+                          ? '  (Resume ${ZivoPrefs.formatTimestamp(ep.viewOffsetSec)})'
+                          : '';
                       return _VodPill(
                         icon: Icons.play_circle_outline,
-                        label: 'S${ep.season} • ${ep.title}',
+                        label: 'S${ep.season} • ${ep.title}$resumeSuffix',
                         onTap: () => _launchPlayer(
                           url: ep.url,
                           title: '${widget.item.title} — ${ep.title}',
+                          startSec: ep.viewOffsetSec >= 10 ? ep.viewOffsetSec : 0,
+                          plexRatingKey: widget.item.sourceType == 'plex' ? ep.id : '',
                           episodes: _episodes,
                           episodeIndex: idx,
                         ),
@@ -1078,6 +1101,7 @@ class ZivoVodPlayerScreen extends StatefulWidget {
   final String streamUrl;
   final bool useHardwareDecoding;
   final int startPositionSec;
+  final String plexRatingKey;
   final List<VodEpisode> episodes;
   final int initialEpisodeIndex;
 
@@ -1090,6 +1114,7 @@ class ZivoVodPlayerScreen extends StatefulWidget {
     required this.streamUrl,
     required this.useHardwareDecoding,
     this.startPositionSec = 0,
+    this.plexRatingKey = '',
     this.episodes = const [],
     this.initialEpisodeIndex = 0,
   });
@@ -1118,6 +1143,9 @@ class _ZivoVodPlayerScreenState extends State<ZivoVodPlayerScreen> {
   late String _currentTitle;
   late String _currentUrl;
   late int _episodeIndex;
+  late String _currentPlexRatingKey;
+  late String _plexSessionId;
+  bool _scrobbledCurrent = false;
 
   Timer? _hideTimer;
   Timer? _saveTimer;
@@ -1137,6 +1165,15 @@ class _ZivoVodPlayerScreenState extends State<ZivoVodPlayerScreen> {
     _currentTitle = widget.title;
     _currentUrl = widget.streamUrl;
     _episodeIndex = widget.initialEpisodeIndex;
+    _plexSessionId = 'zivo-sess-${DateTime.now().millisecondsSinceEpoch}';
+
+    if (widget.plexRatingKey.isNotEmpty) {
+      _currentPlexRatingKey = widget.plexRatingKey;
+    } else if (widget.itemId.startsWith('plex_movie_')) {
+      _currentPlexRatingKey = widget.itemId.substring('plex_movie_'.length);
+    } else {
+      _currentPlexRatingKey = '';
+    }
 
     _player = Player();
     _controller = VideoController(
@@ -1147,7 +1184,10 @@ class _ZivoVodPlayerScreenState extends State<ZivoVodPlayerScreen> {
     );
 
     _player.stream.playing.listen((p) {
-      if (mounted) setState(() => _isPlaying = p);
+      if (mounted && _isPlaying != p) {
+        setState(() => _isPlaying = p);
+        _syncPlexTimeline(p ? 'playing' : 'paused');
+      }
     });
     _player.stream.buffering.listen((b) {
       if (mounted) setState(() => _isBuffering = b);
@@ -1175,6 +1215,25 @@ class _ZivoVodPlayerScreenState extends State<ZivoVodPlayerScreen> {
     _saveTimer = Timer.periodic(const Duration(seconds: 10), (_) => _persistProgress());
   }
 
+  Future<void> _syncPlexTimeline(String state) async {
+    if (_currentPlexRatingKey.isEmpty) return;
+    final posMs = _position.inMilliseconds;
+    final durMs = _duration.inMilliseconds;
+
+    await PlexService.reportTimeline(
+      ratingKey: _currentPlexRatingKey,
+      state: state,
+      timeMs: posMs,
+      durationMs: durMs,
+      sessionId: _plexSessionId,
+    );
+
+    if (!_scrobbledCurrent && durMs > 60000 && (posMs / durMs) >= 0.90) {
+      _scrobbledCurrent = true;
+      await PlexService.scrobble(_currentPlexRatingKey);
+    }
+  }
+
   Future<void> _persistProgress() async {
     if (_position.inSeconds < 10) return;
     await ZivoPrefs.saveWatchProgress(
@@ -1189,6 +1248,7 @@ class _ZivoVodPlayerScreenState extends State<ZivoVodPlayerScreen> {
         updatedAt: DateTime.now().millisecondsSinceEpoch,
       ),
     );
+    await _syncPlexTimeline(_isPlaying ? 'playing' : 'paused');
   }
 
   void _resetTimer() {
@@ -1210,11 +1270,18 @@ class _ZivoVodPlayerScreenState extends State<ZivoVodPlayerScreen> {
 
   void _playNextEpisode() {
     if (!_hasNextEpisode) return;
+    _syncPlexTimeline('stopped');
     _episodeIndex++;
     final next = widget.episodes[_episodeIndex];
     setState(() {
       _currentTitle = next.title;
       _currentUrl = next.url;
+      _scrobbledCurrent = false;
+      _seekedInitial = true;
+      if (_currentPlexRatingKey.isNotEmpty) {
+        _currentPlexRatingKey = next.id;
+        _plexSessionId = 'zivo-sess-${DateTime.now().millisecondsSinceEpoch}';
+      }
     });
     _player.open(Media(_currentUrl));
     _resetTimer();
@@ -1395,6 +1462,7 @@ class _ZivoVodPlayerScreenState extends State<ZivoVodPlayerScreen> {
     _hideTimer?.cancel();
     _saveTimer?.cancel();
     _persistProgress();
+    _syncPlexTimeline('stopped');
     _topBackNode.dispose();
     _sliderNode.dispose();
     _playPauseNode.dispose();
@@ -1596,6 +1664,10 @@ class _ZivoVodPlayerScreenState extends State<ZivoVodPlayerScreen> {
                               _InfoBadge(label: _useHwDec ? 'HW DEC' : 'SW DEC'),
                               const SizedBox(width: 8),
                               _InfoBadge(label: '${_playbackSpeed}x'),
+                              if (_currentPlexRatingKey.isNotEmpty) ...[
+                                const SizedBox(width: 8),
+                                const _InfoBadge(label: 'PLEX SYNC', color: Color(0xFFE5A00D)),
+                              ],
                             ],
                           ),
                           const SizedBox(height: 6),
