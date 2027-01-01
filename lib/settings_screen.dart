@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'zivo_prefs.dart';
+import 'plex_service.dart';
 
 const String kGithubRepo = 'mz2005-cmd/ZIVO-tv';
 const String kLatestReleaseApi = 'https://api.github.com/repos/$kGithubRepo/releases/latest';
@@ -136,6 +138,8 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
   String _xtreamPass = '';
   String _stalkerPortal = '';
   String _stalkerMac = '';
+  String _plexServerName = '';
+  String _plexServerUrl = '';
 
   String _installedVersion = '1.0.0';
   String _installedBuild = '1';
@@ -168,6 +172,7 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
     final tmdb = await ZivoPrefs.getTmdbApiKey();
+    final plexCfg = await PlexService.getSavedConfig();
 
     String version = kBakedAppVersion;
     String buildNum = kBakedBuildNumber;
@@ -203,6 +208,8 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
       _xtreamPass = prefs.getString(kSharedXtreamPassKey) ?? '';
       _stalkerPortal = prefs.getString(kSharedStalkerPortalKey) ?? '';
       _stalkerMac = prefs.getString(kSharedStalkerMacKey) ?? '';
+      _plexServerName = plexCfg['serverName'] ?? '';
+      _plexServerUrl = plexCfg['serverUrl'] ?? '';
       _installedVersion = version;
       _installedBuild = buildNum;
     });
@@ -227,6 +234,265 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
     );
+  }
+
+  // ---------------- PLEX MEDIA SERVER (plex.tv/link PIN LOGIN) ----------------
+
+  Future<void> _openPlexDialog() async {
+    if (_plexServerUrl.isNotEmpty) {
+      await showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF151C2C),
+          title: const Text('Plex Media Server', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Connected Server: ${_plexServerName.isNotEmpty ? _plexServerName : "Plex"}',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 6),
+              Text(_plexServerUrl, style: const TextStyle(color: Colors.white60, fontSize: 12)),
+            ],
+          ),
+          actions: [
+            TextButton(
+              style: TextButton.styleFrom(foregroundColor: Colors.white70),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Close'),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(foregroundColor: Colors.amberAccent),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _startPlexPinLogin();
+              },
+              child: const Text('Switch / Re-link'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: resolveZivoAccent(_accentColor),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () async {
+                await PlexService.clearConfig();
+                if (mounted) {
+                  setState(() {
+                    _plexServerName = '';
+                    _plexServerUrl = '';
+                  });
+                }
+                widget.onSettingsChanged();
+                if (ctx.mounted) Navigator.pop(ctx);
+                _showSnack('Plex disconnected.');
+              },
+              child: const Text('Disconnect'),
+            ),
+          ],
+        ),
+      );
+    } else {
+      await _startPlexPinLogin();
+    }
+  }
+
+  Future<void> _startPlexPinLogin() async {
+    String pinCode = '';
+    String status = 'Requesting sign-in code from plex.tv...';
+    String errorText = '';
+    List<PlexServerInfo> discoveredServers = [];
+    Timer? pollTimer;
+    bool initialized = false;
+    bool pollingBusy = false;
+    bool dialogClosed = false;
+
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) {
+          if (!initialized) {
+            initialized = true;
+            PlexService.requestPin().then((pin) {
+              if (dialogClosed) return;
+              setDlg(() {
+                pinCode = pin.code;
+                status = 'Waiting for authorization at plex.tv/link...';
+              });
+
+              pollTimer = Timer.periodic(const Duration(seconds: 3), (t) async {
+                if (dialogClosed || pollingBusy) return;
+                pollingBusy = true;
+                try {
+                  final token = await PlexService.pollPinToken(pin.id);
+                  if (token != null && token.isNotEmpty) {
+                    t.cancel();
+                    if (dialogClosed) return;
+                    setDlg(() {
+                      status = 'Signed in! Discovering your Plex servers...';
+                    });
+
+                    final servers = await PlexService.discoverServers(token);
+                    if (dialogClosed) return;
+
+                    if (servers.isEmpty) {
+                      setDlg(() {
+                        errorText = 'No Plex Media Servers found on this account.';
+                        status = '';
+                      });
+                    } else if (servers.length == 1) {
+                      final s = servers.first;
+                      await PlexService.saveConfig(
+                        token: s.accessToken,
+                        serverUrl: s.uri,
+                        serverName: s.name,
+                      );
+                      if (mounted) {
+                        setState(() {
+                          _plexServerName = s.name;
+                          _plexServerUrl = s.uri;
+                        });
+                      }
+                      widget.onSettingsChanged();
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      _showSnack('Connected to Plex: ${s.name}');
+                    } else {
+                      setDlg(() {
+                        discoveredServers = servers;
+                        status = 'Select your Plex Media Server:';
+                      });
+                    }
+                  }
+                } catch (e) {
+                  if (!dialogClosed) {
+                    setDlg(() {
+                      errorText = 'Error: $e';
+                    });
+                  }
+                } finally {
+                  pollingBusy = false;
+                }
+              });
+            }).catchError((e) {
+              if (!dialogClosed) {
+                setDlg(() {
+                  errorText = 'Could not reach plex.tv: $e';
+                  status = '';
+                });
+              }
+            });
+          }
+
+          return AlertDialog(
+            backgroundColor: const Color(0xFF151C2C),
+            title: const Row(
+              children: [
+                Icon(Icons.video_library, color: Color(0xFFE5A00D)),
+                SizedBox(width: 10),
+                Text('Sign in to Plex', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+              ],
+            ),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (discoveredServers.isEmpty) ...[
+                    const Text(
+                      '1. Open plex.tv/link on your phone or computer\n2. Sign in to Plex and enter this 4-character code:',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.4),
+                    ),
+                    const SizedBox(height: 18),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0E1525),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE5A00D), width: 2),
+                      ),
+                      child: pinCode.isEmpty
+                          ? const SizedBox(
+                              width: 26,
+                              height: 26,
+                              child: CircularProgressIndicator(color: Color(0xFFE5A00D), strokeWidth: 3),
+                            )
+                          : Text(
+                              pinCode,
+                              style: const TextStyle(
+                                fontSize: 38,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 12,
+                                color: Colors.white,
+                              ),
+                            ),
+                    ),
+                    const SizedBox(height: 14),
+                    if (status.isNotEmpty)
+                      Text(status, textAlign: TextAlign.center, style: const TextStyle(color: Colors.cyanAccent, fontSize: 13)),
+                    if (errorText.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(errorText, textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent, fontSize: 13)),
+                      ),
+                  ] else ...[
+                    Text(status, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      height: 220,
+                      child: ListView.separated(
+                        itemCount: discoveredServers.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                        itemBuilder: (_, idx) {
+                          final srv = discoveredServers[idx];
+                          return _SettingsRow(
+                            icon: srv.isLocal ? Icons.home : Icons.cloud,
+                            title: srv.name,
+                            subtitle: '${srv.isLocal ? "Local" : "Remote"} • ${srv.uri}',
+                            onTap: () async {
+                              await PlexService.saveConfig(
+                                token: srv.accessToken,
+                                serverUrl: srv.uri,
+                                serverName: srv.name,
+                              );
+                              if (mounted) {
+                                setState(() {
+                                  _plexServerName = srv.name;
+                                  _plexServerUrl = srv.uri;
+                                });
+                              }
+                              widget.onSettingsChanged();
+                              if (ctx.mounted) Navigator.pop(ctx);
+                              _showSnack('Connected to Plex: ${srv.name}');
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                style: TextButton.styleFrom(foregroundColor: Colors.white),
+                onPressed: () {
+                  dialogClosed = true;
+                  pollTimer?.cancel();
+                  Navigator.pop(ctx);
+                },
+                child: const Text('Cancel'),
+              ),
+            ],
+          );
+        },
+      ),
+    ).whenComplete(() {
+      dialogClosed = true;
+      pollTimer?.cancel();
+    });
   }
 
   // ---------------- CUSTOMIZE HOME DASHBOARD DIALOG ----------------
@@ -302,6 +568,7 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
           ),
           actions: [
             TextButton(
+              style: TextButton.styleFrom(foregroundColor: Colors.white70),
               onPressed: () async {
                 await ZivoPrefs.resetHomeSections();
                 final def = await ZivoPrefs.getHomeSections();
@@ -314,11 +581,15 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
               child: const Text('Reset Default'),
             ),
             TextButton(
+              style: TextButton.styleFrom(foregroundColor: Colors.white70),
               onPressed: () => Navigator.pop(ctx),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: resolveZivoAccent(_accentColor)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: resolveZivoAccent(_accentColor),
+                foregroundColor: Colors.white,
+              ),
               onPressed: () async {
                 await ZivoPrefs.saveHomeSections(working);
                 widget.onSettingsChanged();
@@ -352,9 +623,16 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: resolveZivoAccent(_accentColor)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: resolveZivoAccent(_accentColor),
+              foregroundColor: Colors.white,
+            ),
             onPressed: () async {
               final val = ctrl.text.trim();
               await ZivoPrefs.setTmdbApiKey(val);
@@ -415,9 +693,16 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: resolveZivoAccent(_accentColor)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: resolveZivoAccent(_accentColor),
+              foregroundColor: Colors.white,
+            ),
             onPressed: () async {
               final prefs = await SharedPreferences.getInstance();
               final n = nameCtrl.text.trim();
@@ -496,9 +781,16 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: resolveZivoAccent(_accentColor)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: resolveZivoAccent(_accentColor),
+              foregroundColor: Colors.white,
+            ),
             onPressed: () async {
               final name = nameCtrl.text.trim().isEmpty ? 'Stalker Portal' : nameCtrl.text.trim();
               final portal = portalCtrl.text.trim();
@@ -567,9 +859,16 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: resolveZivoAccent(_accentColor)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: resolveZivoAccent(_accentColor),
+              foregroundColor: Colors.white,
+            ),
             onPressed: () async {
               final name = nameCtrl.text.trim();
               final url = urlCtrl.text.trim();
@@ -608,8 +907,16 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
           style: const TextStyle(color: Colors.white),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: resolveZivoAccent(_accentColor),
+              foregroundColor: Colors.white,
+            ),
             onPressed: () async {
               final v = ctrl.text.trim().isEmpty ? 'IPTVSmartersPlayer' : ctrl.text.trim();
               setState(() => _userAgent = v);
@@ -638,8 +945,16 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
           style: const TextStyle(color: Colors.white),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: resolveZivoAccent(_accentColor),
+              foregroundColor: Colors.white,
+            ),
             onPressed: () async {
               final v = ctrl.text.trim();
               if (v.length == 4) {
@@ -908,6 +1223,17 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
         return ListView(
           padding: const EdgeInsets.all(24),
           children: [
+            _SettingsRow(
+              icon: Icons.video_library,
+              title: 'Plex Media Server (Movies & TV Shows)',
+              subtitle: _plexServerUrl.isEmpty
+                  ? 'Sign in with plex.tv/link 4-character PIN'
+                  : 'Connected: ${_plexServerName.isNotEmpty ? _plexServerName : _plexServerUrl}',
+              trailing: _plexServerUrl.isNotEmpty
+                  ? const Icon(Icons.check_circle, color: Color(0xFFE5A00D))
+                  : const Icon(Icons.chevron_right, color: Colors.white54),
+              onTap: _openPlexDialog,
+            ),
             _SettingsRow(
               icon: Icons.add_link,
               title: 'Add Custom M3U Playlist',
