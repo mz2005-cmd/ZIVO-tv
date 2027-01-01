@@ -39,6 +39,8 @@ class PlexMediaItem {
   final String streamUrl;
   final int addedAt;
   final int index;
+  final int viewOffsetMs;
+  final int durationMs;
 
   const PlexMediaItem({
     required this.ratingKey,
@@ -50,6 +52,8 @@ class PlexMediaItem {
     required this.streamUrl,
     this.addedAt = 0,
     this.index = 0,
+    this.viewOffsetMs = 0,
+    this.durationMs = 0,
   });
 }
 
@@ -65,7 +69,10 @@ class PlexService {
     return id;
   }
 
-  static Future> _plexHeaders({String? token}) async {
+  static Future> _plexHeaders({
+    String? token,
+    String? sessionId,
+  }) async {
     final clientId = await _getClientId();
     return {
       'Accept': 'application/json',
@@ -74,6 +81,7 @@ class PlexService {
       'X-Plex-Platform': 'Android TV',
       'X-Plex-Device': 'ZIVO Player',
       'X-Plex-Client-Identifier': clientId,
+      if (sessionId != null && sessionId.isNotEmpty) 'X-Plex-Session-Identifier': sessionId,
       if (token != null && token.isNotEmpty) 'X-Plex-Token': token,
     };
   }
@@ -163,7 +171,6 @@ class PlexService {
       final connections = (res['connections'] as List?) ?? [];
       if (connections.isEmpty) continue;
 
-      // Sort: prefer local non-relay first, then remote non-relay, then relay
       final sorted = connections.whereType().toList()
         ..sort((a, b) {
           int score(Map c) {
@@ -171,13 +178,13 @@ class PlexService {
             final relay = c['relay'] == true ? 4 : 0;
             return local + relay;
           }
+
           return score(a).compareTo(score(b));
         });
 
       String chosenUri = (sorted.first['uri'] ?? '').toString();
       bool chosenLocal = sorted.first['local'] == true;
 
-      // Quick reachability check on the top 3 connections
       for (final conn in sorted.take(3)) {
         final candidate = (conn['uri'] ?? '').toString();
         if (candidate.isEmpty) continue;
@@ -274,6 +281,8 @@ class PlexService {
           rating: (m['audienceRating'] ?? m['rating'] ?? '').toString(),
           streamUrl: streamUrl,
           addedAt: (m['addedAt'] as num?)?.toInt() ?? 0,
+          viewOffsetMs: (m['viewOffset'] as num?)?.toInt() ?? 0,
+          durationMs: (m['duration'] as num?)?.toInt() ?? 0,
         ));
       }
     }
@@ -325,8 +334,52 @@ class PlexService {
         streamUrl: streamUrl,
         addedAt: (m['addedAt'] as num?)?.toInt() ?? 0,
         index: (m['index'] as num?)?.toInt() ?? 0,
+        viewOffsetMs: (m['viewOffset'] as num?)?.toInt() ?? 0,
+        durationMs: (m['duration'] as num?)?.toInt() ?? 0,
       ));
     }
     return items;
+  }
+
+  /// Sync live playback progress back to Plex (updates Continue Watching & Tautulli)
+  static Future<void> reportTimeline({
+    required String ratingKey,
+    required String state, // 'playing', 'paused', 'stopped'
+    required int timeMs,
+    required int durationMs,
+    String? sessionId,
+  }) async {
+    if (ratingKey.isEmpty) return;
+    try {
+      final cfg = await getSavedConfig();
+      final server = cfg['serverUrl'] ?? '';
+      final token = cfg['token'] ?? '';
+      if (server.isEmpty || token.isEmpty) return;
+
+      final headers = await _plexHeaders(token: token, sessionId: sessionId);
+      final keyParam = Uri.encodeComponent('/library/metadata/$ratingKey');
+      final uri = Uri.parse(
+        '$server/:/timeline?ratingKey=$ratingKey&key=$keyParam'
+        '&state=$state&time=$timeMs&duration=$durationMs',
+      );
+      await http.get(uri, headers: headers).timeout(const Duration(seconds: 6));
+    } catch (_) {}
+  }
+
+  /// Mark a Plex movie or episode as watched (>= 90% completed)
+  static Future<void> scrobble(String ratingKey) async {
+    if (ratingKey.isEmpty) return;
+    try {
+      final cfg = await getSavedConfig();
+      final server = cfg['serverUrl'] ?? '';
+      final token = cfg['token'] ?? '';
+      if (server.isEmpty || token.isEmpty) return;
+
+      final headers = await _plexHeaders(token: token);
+      final uri = Uri.parse(
+        '$server/:/scrobble?identifier=com.plexapp.plugins.library&key=$ratingKey',
+      );
+      await http.get(uri, headers: headers).timeout(const Duration(seconds: 6));
+    } catch (_) {}
   }
 }
