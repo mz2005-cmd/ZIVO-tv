@@ -49,10 +49,16 @@ jobs:
           mkdir -p android/app/src/main/res/drawable
           rsvg-convert -w 320 -h 180 assets/zivo_banner.svg -o android/app/src/main/res/drawable/tv_banner.png
 
-      - name: 5. Build Release APK with auto-incrementing version & build number
+      - name: 5. Build Release APK with baked version & build number
         run: |
+          APP_VER="2.0.${{ github.run_number }}"
+          sed -i "s/^version:.*/version: ${APP_VER}+${{ github.run_number }}/" pubspec.yaml
           flutter pub get
-          flutter build apk --release --build-name=2.0.${{ github.run_number }} --build-number=${{ github.run_number }}
+          flutter build apk --release \
+            --build-name="${APP_VER}" \
+            --build-number="${{ github.run_number }}" \
+            --dart-define=ZIVO_APP_VERSION="${APP_VER}" \
+            --dart-define=ZIVO_BUILD_NUMBER="${{ github.run_number }}"
 
       - name: 6. Sign APK with permanent keystore
         env:
