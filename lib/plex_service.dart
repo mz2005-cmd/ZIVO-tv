@@ -129,7 +129,7 @@ class PlexService {
   /// Step 1 of plex.tv/link PIN login
   static Future<PlexPin> requestPin() async {
     final headers = await _plexHeaders();
-    final uri = Uri.parse('https://plex.tv/api/v2/pins?strong=true');
+    final uri = Uri.parse('https://plex.tv/api/v2/pins?strong=false');
     final resp = await http.post(uri, headers: headers).timeout(const Duration(seconds: 15));
     if (resp.statusCode != 200 && resp.statusCode != 201) {
       throw Exception('Plex PIN request failed (HTTP ${resp.statusCode})');
