@@ -9,6 +9,77 @@ ID_COUNTRY_RE = re.compile(r'tvg-id="[^"]*\.([a-zA-Z]{2})(?:@|")')
 
 RES_RANK = {"4K": 0, "1080p": 1, "HD": 2, "SD": 3, "Auto": 4}
 
+# Major US markets: call signs (word-boundary matched) + city keywords
+US_CITY_MARKERS = {
+    "Washington DC": {
+        "calls": ("WJLA", "WTTG", "WRC", "WUSA", "WDCW", "WDCA", "WETA", "WHUT", "WFDC", "WZDC"),
+        "keywords": ("WASHINGTON DC", "WASHINGTON, DC", "WASHINGTON D.C", "DC NEWS NOW"),
+    },
+    "New York": {
+        "calls": ("WABC", "WNBC", "WCBS", "WNYW", "WPIX", "WNET", "WWOR"),
+        "keywords": ("NEW YORK", "NYC"),
+    },
+    "Los Angeles": {
+        "calls": ("KABC", "KNBC", "KCBS", "KTTV", "KTLA", "KCAL", "KCET"),
+        "keywords": ("LOS ANGELES",),
+    },
+    "Chicago": {
+        "calls": ("WLS", "WMAQ", "WBBM", "WFLD", "WGN", "WTTW"),
+        "keywords": ("CHICAGO",),
+    },
+    "Philadelphia": {
+        "calls": ("WPVI", "WCAU", "KYW", "WTXF", "WPHL", "WHYY"),
+        "keywords": ("PHILADELPHIA", "PHILLY"),
+    },
+    "Dallas": {
+        "calls": ("WFAA", "KXAS", "KTVT", "KDFW", "KDAF", "KERA"),
+        "keywords": ("DALLAS", "DFW", "FORT WORTH"),
+    },
+    "Houston": {
+        "calls": ("KTRK", "KPRC", "KHOU", "KRIV", "KIAH", "KUHT"),
+        "keywords": ("HOUSTON",),
+    },
+    "Atlanta": {
+        "calls": ("WSB", "WXIA", "WANF", "WAGA", "WUPA", "WPBA"),
+        "keywords": ("ATLANTA",),
+    },
+    "Boston": {
+        "calls": ("WCVB", "WBTS", "WBZ", "WFXT", "WLVI", "WGBH"),
+        "keywords": ("BOSTON",),
+    },
+    "San Francisco": {
+        "calls": ("KGO", "KNTV", "KPIX", "KTVU", "KRON", "KQED"),
+        "keywords": ("SAN FRANCISCO", "BAY AREA"),
+    },
+    "Miami": {
+        "calls": ("WPLG", "WTVJ", "WFOR", "WSVN", "WSFL", "WPBT"),
+        "keywords": ("MIAMI", "FT LAUDERDALE"),
+    },
+    "Seattle": {
+        "calls": ("KOMO", "KING", "KIRO", "KCPQ", "KSTW", "KCTS"),
+        "keywords": ("SEATTLE",),
+    },
+    "Phoenix": {
+        "calls": ("KNXV", "KPNX", "KPHO", "KSAZ", "KASW", "KAET"),
+        "keywords": ("PHOENIX",),
+    },
+    "Detroit": {
+        "calls": ("WXYZ", "WDIV", "WWJ", "WJBK", "WKBD", "WTVS"),
+        "keywords": ("DETROIT",),
+    },
+    "Denver": {
+        "calls": ("KMGH", "KUSA", "KCNC", "KDVR", "KWGN", "KRMA"),
+        "keywords": ("DENVER",),
+    },
+}
+
+US_CITY_REGEXES = {
+    city: re.compile(
+        r"\b(?:" + "|".join(re.escape(c) for c in data["calls"]) + r")\b"
+    )
+    for city, data in US_CITY_MARKERS.items()
+}
+
 
 def load_latencies() -> dict[str, int]:
     for path in ("playlists/latencies.json", "docs/playlists/latencies.json"):
@@ -44,6 +115,18 @@ def infer_country(name: str, group: str, fallback: str) -> str:
     if any(k in s for k in ("DE|", "GERMAN")):
         return "DE"
     return fallback if fallback else "OTHER"
+
+
+def infer_us_city(name: str, group: str, country: str) -> str | None:
+    if country != "US":
+        return None
+    text = f"{name.upper()} {group.upper()}"
+    for city, data in US_CITY_MARKERS.items():
+        if US_CITY_REGEXES[city].search(text):
+            return city
+        if any(kw in text for kw in data["keywords"]):
+            return city
+    return None
 
 
 def infer_language(name: str, group: str, country: str) -> str:
@@ -116,11 +199,13 @@ def normalize_m3u(filepath: str, latencies: dict[str, int]) -> None:
         "07 ★ All News": [],
         "08 ★ All Music": [],
         "09 ★ All US": [],
-        "10 ★ All English": [],
-        "11 ★ All Urdu": [],
-        "12 ★ All Arabic": [],
-        "13 ★ All Pakistan/India": [],
+        "10 ★ US Local | Washington DC": [],
+        "11 ★ All English": [],
+        "12 ★ All Urdu": [],
+        "13 ★ All Arabic": [],
+        "14 ★ All Pakistan/India": [],
     }
+    us_city_entries = []
     country_entries = []
 
     current_extinf = None
@@ -153,6 +238,7 @@ def normalize_m3u(filepath: str, latencies: dict[str, int]) -> None:
             name = current_extinf[comma_idx + 1:].strip() if comma_idx != -1 else "Unknown"
 
             country = infer_country(name, raw_group_str, fallback_c)
+            us_city = infer_us_city(name, raw_group_str, country)
             language = infer_language(name, raw_group_str, country)
             category = map_category(raw_group_str)
             res = infer_resolution(name)
@@ -180,19 +266,30 @@ def normalize_m3u(filepath: str, latencies: dict[str, int]) -> None:
             if cat_bucket:
                 top_buckets[cat_bucket].append((sort_key, set_group_title(current_extinf, cat_bucket), extra_lines, line))
 
-            # 3. Global Region / Language Presets
+            # 3. Global Region / Local DC / Language Presets
             if country == "US":
                 top_buckets["09 ★ All US"].append((sort_key, set_group_title(current_extinf, "09 ★ All US"), extra_lines, line))
+            if us_city == "Washington DC":
+                top_buckets["10 ★ US Local | Washington DC"].append(
+                    (sort_key, set_group_title(current_extinf, "10 ★ US Local | Washington DC"), extra_lines, line)
+                )
             if language == "English":
-                top_buckets["10 ★ All English"].append((sort_key, set_group_title(current_extinf, "10 ★ All English"), extra_lines, line))
+                top_buckets["11 ★ All English"].append((sort_key, set_group_title(current_extinf, "11 ★ All English"), extra_lines, line))
             if language == "Urdu":
-                top_buckets["11 ★ All Urdu"].append((sort_key, set_group_title(current_extinf, "11 ★ All Urdu"), extra_lines, line))
+                top_buckets["12 ★ All Urdu"].append((sort_key, set_group_title(current_extinf, "12 ★ All Urdu"), extra_lines, line))
             if language == "Arabic":
-                top_buckets["12 ★ All Arabic"].append((sort_key, set_group_title(current_extinf, "12 ★ All Arabic"), extra_lines, line))
+                top_buckets["13 ★ All Arabic"].append((sort_key, set_group_title(current_extinf, "13 ★ All Arabic"), extra_lines, line))
             if country in ("PK", "IN"):
-                top_buckets["13 ★ All Pakistan/India"].append((sort_key, set_group_title(current_extinf, "13 ★ All Pakistan/India"), extra_lines, line))
+                top_buckets["14 ★ All Pakistan/India"].append((sort_key, set_group_title(current_extinf, "14 ★ All Pakistan/India"), extra_lines, line))
 
-            # 4. Consolidated Country | Category group
+            # 4. Major US City Local Groups (e.g. US Local | New York, US Local | Chicago)
+            if us_city is not None:
+                city_group = f"US Local | {us_city}"
+                us_city_entries.append(
+                    (city_group, sort_key, set_group_title(current_extinf, city_group), extra_lines, line)
+                )
+
+            # 5. Consolidated Country | Category group
             country_group = f"{country} | {category}"
             country_entries.append(
                 (country_group, sort_key, set_group_title(current_extinf, country_group), extra_lines, line)
@@ -212,6 +309,14 @@ def normalize_m3u(filepath: str, latencies: dict[str, int]) -> None:
                 for ex in extras:
                     f.write(ex + "\n")
                 f.write(url + "\n")
+
+        # Write US Local | <City> groups
+        us_city_entries.sort(key=lambda x: (x[0], x[1]))
+        for _, _, extinf, extras, url in us_city_entries:
+            f.write(extinf + "\n")
+            for ex in extras:
+                f.write(ex + "\n")
+            f.write(url + "\n")
 
         # Write consolidated Country | Category groups
         country_entries.sort(key=lambda x: (x[0], x[1]))
