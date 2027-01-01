@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'zivo_prefs.dart';
 import 'vod_screen.dart';
+import 'plex_service.dart';
 
 class ZivoHomeScreen extends StatefulWidget {
   final bool useHardwareDecoding;
@@ -57,7 +58,7 @@ class _ZivoHomeScreenState extends State<ZivoHomeScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF151C2C),
-        title: const Text('Exit ZIVO?', style: TextStyle(color: Colors.white)),
+        title: const Text('Exit ZIVO?', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
         content: const Text(
           'This will stop active streams and completely close ZIVO to free memory.',
           style: TextStyle(color: Colors.white70),
@@ -65,13 +66,17 @@ class _ZivoHomeScreenState extends State<ZivoHomeScreen> {
         actions: [
           TextButton(
             autofocus: true,
+            style: TextButton.styleFrom(foregroundColor: Colors.white),
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
+            child: const Text('Cancel', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFE50914)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFE50914),
+              foregroundColor: Colors.white,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Exit App'),
+            child: const Text('Exit App', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -114,6 +119,31 @@ class _ZivoHomeScreenState extends State<ZivoHomeScreen> {
   }
 
   Future<List<VodItem>> _fetchVodHighlights() async {
+    // 1. Plex Media Server (if signed in)
+    try {
+      if (await PlexService.isConfigured()) {
+        final plexMovies = await PlexService.fetchLibraryItems(type: 'movie', limit: 40);
+        if (plexMovies.isNotEmpty) {
+          return plexMovies
+              .map((m) => VodItem(
+                    id: 'plex_movie_${m.ratingKey}',
+                    rawId: m.ratingKey,
+                    title: m.title,
+                    posterUrl: m.posterUrl,
+                    synopsis: m.synopsis,
+                    year: m.year,
+                    rating: m.rating,
+                    mediaType: 'movie',
+                    sourceType: 'plex',
+                    streamUrl: m.streamUrl,
+                    addedTimestamp: m.addedAt,
+                  ))
+              .toList();
+        }
+      }
+    } catch (_) {}
+
+    // 2. Xtream Codes VOD (if configured)
     final prefs = await SharedPreferences.getInstance();
     final server = (prefs.getString(kXtreamVodServerPref) ?? '').trim().replaceAll(RegExp(r'/+$'), '');
     final user = (prefs.getString(kXtreamVodUserPref) ?? '').trim();
@@ -152,33 +182,6 @@ class _ZivoHomeScreenState extends State<ZivoHomeScreen> {
         }
       } catch (_) {}
     }
-
-    // Fallback to Archive.org classics if no Xtream VOD is configured
-    try {
-      final url = Uri.parse(
-        'https://archive.org/advancedsearch.php?q=collection:(feature_films)+AND+mediatype:(movies)'
-        '&fl[]=identifier,title,year&sort[]=downloads+desc&rows=20&page=1&output=json',
-      );
-      final resp = await http.get(url).timeout(const Duration(seconds: 10));
-      if (resp.statusCode == 200) {
-        final docs = (jsonDecode(resp.body)['response']?['docs'] as List?) ?? [];
-        return docs.whereType().map((d) {
-          final id = (d['identifier'] ?? '').toString();
-          return VodItem(
-            id: 'arch_$id',
-            rawId: id,
-            title: (d['title'] ?? id).toString(),
-            posterUrl: 'https://archive.org/services/img/$id',
-            synopsis: '',
-            year: (d['year'] ?? '').toString(),
-            rating: 'Archive',
-            mediaType: 'movie',
-            sourceType: 'archive',
-            streamUrl: 'https://archive.org/download/$id/$id.mp4',
-          );
-        }).toList();
-      }
-    } catch (_) {}
 
     return [];
   }
@@ -312,7 +315,10 @@ class _ZivoHomeScreenState extends State<ZivoHomeScreen> {
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFE50914)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFE50914),
+                foregroundColor: Colors.white,
+              ),
               onPressed: () async {
                 await ZivoPrefs.saveHomeSections(working);
                 if (mounted) setState(() => _sections = working);
@@ -454,7 +460,8 @@ class _ZivoHomeScreenState extends State<ZivoHomeScreen> {
                               padding: EdgeInsets.all(40),
                               child: Center(
                                 child: Text(
-                                  'Start watching Live TV, Movies, or Series to populate your Home Dashboard.',
+                                  'Start watching Live TV, or sign in to Plex / Xtream Codes in Settings to populate your Movies & TV Shows.',
+                                  textAlign: TextAlign.center,
                                   style: TextStyle(color: Colors.white60, fontSize: 16),
                                 ),
                               ),
