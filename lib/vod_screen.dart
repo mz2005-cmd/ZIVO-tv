@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' hide Video;
 import 'zivo_prefs.dart';
+import 'plex_service.dart';
 
 const String kVodHistoryKey = 'zivo_vod_history_v1';
 const String kVodWatchlistKey = 'zivo_vod_watchlist_v1';
@@ -112,7 +113,7 @@ class VodItem {
         year: j['year'] as String? ?? '',
         rating: j['rating'] as String? ?? '',
         mediaType: j['mediaType'] as String? ?? 'movie',
-        sourceType: j['sourceType'] as String? ?? 'archive',
+        sourceType: j['sourceType'] as String? ?? 'plex',
         streamUrl: j['streamUrl'] as String? ?? '',
         categoryId: j['categoryId'] as String? ?? '',
         addedTimestamp: (j['addedTimestamp'] as num?)?.toInt() ?? 0,
@@ -136,7 +137,7 @@ class ZivoVodScreen extends StatefulWidget {
 }
 
 class _ZivoVodScreenState extends State<ZivoVodScreen> {
-  String _activeSource = 'archive';
+  String _activeSource = 'none'; // 'plex', 'xtream', 'none'
   String _contentType = 'movie';
   String _searchQuery = '';
   String _selectedCategoryId = 'ALL';
@@ -148,6 +149,8 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
   List<VodItem> _watchHistory = [];
   List<VodItem> _watchlist = [];
 
+  bool _hasPlex = false;
+  String _plexServerName = '';
   String _tmdbKey = '';
   String _xtreamServer = '';
   String _xtreamUser = '';
@@ -171,14 +174,23 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
 
   Future<void> _loadPrefsAndFetch() async {
     final prefs = await SharedPreferences.getInstance();
+    final plexOk = await PlexService.isConfigured();
+    final plexCfg = await PlexService.getSavedConfig();
+
+    _hasPlex = plexOk;
+    _plexServerName = plexCfg['serverName'] ?? '';
     _tmdbKey = (prefs.getString(kTmdbApiKeyPref) ?? '').trim();
     _xtreamServer = (prefs.getString(kXtreamVodServerPref) ?? '').trim().replaceAll(RegExp(r'/+$'), '');
     _xtreamUser = (prefs.getString(kXtreamVodUserPref) ?? '').trim();
     _xtreamPass = (prefs.getString(kXtreamVodPassPref) ?? '').trim();
     _userAgent = (prefs.getString(kVodUserAgentPref) ?? 'IPTVSmartersPlayer').trim();
 
-    if (_hasXtream) {
+    if (_hasPlex) {
+      _activeSource = 'plex';
+    } else if (_hasXtream) {
       _activeSource = 'xtream';
+    } else {
+      _activeSource = 'none';
     }
 
     await _loadLocalLists();
@@ -238,10 +250,18 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
     });
 
     try {
-      if (_activeSource == 'xtream' && _hasXtream) {
+      if (_activeSource == 'plex' && _hasPlex) {
+        await _fetchPlexCatalog();
+      } else if (_activeSource == 'xtream' && _hasXtream) {
         await _fetchXtreamCatalog();
       } else {
-        await _fetchArchiveCatalog();
+        if (mounted) {
+          setState(() {
+            _categories = [];
+            _items = [];
+            _isLoading = false;
+          });
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -250,6 +270,38 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
           _isLoading = false;
         });
       }
+    }
+  }
+
+  Future<void> _fetchPlexCatalog() async {
+    final plexType = _contentType == 'series' ? 'show' : 'movie';
+    final rawItems = await PlexService.fetchLibraryItems(type: plexType, limit: 250);
+
+    final items = rawItems
+        .map((m) => VodItem(
+              id: 'plex_${_contentType}_${m.ratingKey}',
+              rawId: m.ratingKey,
+              title: m.title,
+              posterUrl: m.posterUrl,
+              synopsis: m.synopsis,
+              year: m.year,
+              rating: m.rating,
+              mediaType: _contentType,
+              sourceType: 'plex',
+              streamUrl: m.streamUrl,
+              categoryId: 'ALL',
+              addedTimestamp: m.addedAt,
+            ))
+        .toList();
+
+    items.sort((a, b) => b.addedTimestamp.compareTo(a.addedTimestamp));
+
+    if (mounted) {
+      setState(() {
+        _categories = const [VodCategory(id: 'ALL', name: 'All')];
+        _items = items;
+        _isLoading = false;
+      });
     }
   }
 
@@ -324,57 +376,6 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
     }
   }
 
-  Future<void> _fetchArchiveCatalog() async {
-    final query = _contentType == 'series'
-        ? 'collection:(classic_tv) AND mediatype:(movies)'
-        : 'collection:(feature_films) AND mediatype:(movies)';
-    final url = Uri.parse(
-      'https://archive.org/advancedsearch.php?q=${Uri.encodeQueryComponent(query)}'
-      '&fl[]=identifier,title,description,year,downloads'
-      '&sort[]=downloads+desc&rows=60&page=1&output=json',
-    );
-
-    final resp = await http.get(url).timeout(const Duration(seconds: 15));
-    final items = <VodItem>[];
-
-    if (resp.statusCode == 200) {
-      final data = jsonDecode(resp.body);
-      final docs = (data['response']?['docs'] as List?) ?? [];
-      for (final d in docs) {
-        if (d is! Map) continue;
-        final id = (d['identifier'] ?? '').toString();
-        if (id.isEmpty) continue;
-        final desc = d['description'] is List
-            ? (d['description'] as List).join(' ')
-            : (d['description'] ?? '').toString();
-        items.add(VodItem(
-          id: 'arch_$id',
-          rawId: id,
-          title: (d['title'] ?? id).toString(),
-          posterUrl: 'https://archive.org/services/img/$id',
-          synopsis: desc,
-          year: (d['year'] ?? '').toString(),
-          rating: 'Archive',
-          mediaType: _contentType,
-          sourceType: 'archive',
-          streamUrl: 'https://archive.org/download/$id/$id.mp4',
-          categoryId: 'FEATURED',
-        ));
-      }
-    }
-
-    if (mounted) {
-      setState(() {
-        _categories = const [
-          VodCategory(id: 'ALL', name: 'All'),
-          VodCategory(id: 'FEATURED', name: 'Featured Classics'),
-        ];
-        _items = items;
-        _isLoading = false;
-      });
-    }
-  }
-
   List<VodItem> get _filteredItems {
     return _items.where((item) {
       if (_selectedCategoryId != 'ALL' && item.categoryId != _selectedCategoryId) {
@@ -431,10 +432,15 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
         ),
         actions: [
           TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.white70),
             onPressed: () => Navigator.pop(ctx, ''),
             child: const Text('Clear'),
           ),
           ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFE50914),
+              foregroundColor: Colors.white,
+            ),
             onPressed: () => Navigator.pop(ctx, ctrl.text),
             child: const Text('Search'),
           ),
@@ -450,6 +456,7 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
   Widget build(BuildContext context) {
     final filtered = _filteredItems;
     final pageTitle = _contentType == 'series' ? 'TV Shows & Series' : 'Movies';
+    final hasAnySource = _hasPlex || _hasXtream;
 
     return Scaffold(
       backgroundColor: const Color(0xFF0B101D),
@@ -509,26 +516,36 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
                     ),
                   ],
                   const Spacer(),
-                  if (_hasXtream) ...[
+                  if (_hasPlex && _hasXtream) ...[
                     _VodPill(
-                      icon: Icons.dns,
-                      label: _activeSource == 'xtream' ? 'Xtream' : 'Archive',
+                      icon: Icons.swap_horiz,
+                      label: _activeSource == 'plex'
+                          ? 'Source: ${_plexServerName.isNotEmpty ? _plexServerName : "Plex"}'
+                          : 'Source: Xtream',
                       onTap: () {
                         setState(() {
-                          _activeSource = _activeSource == 'xtream' ? 'archive' : 'xtream';
+                          _activeSource = _activeSource == 'plex' ? 'xtream' : 'plex';
                           _selectedCategoryId = 'ALL';
                         });
                         _fetchCatalog();
                       },
                     ),
                     const SizedBox(width: 8),
+                  ] else if (_hasPlex) ...[
+                    _VodPill(
+                      icon: Icons.video_library,
+                      label: _plexServerName.isNotEmpty ? 'Plex: $_plexServerName' : 'Plex',
+                      onTap: _fetchCatalog,
+                    ),
+                    const SizedBox(width: 8),
                   ],
-                  _VodPill(
-                    icon: Icons.search,
-                    label: _searchQuery.isEmpty ? 'Search' : 'Search: $_searchQuery',
-                    active: _searchQuery.isNotEmpty,
-                    onTap: _openSearchDialog,
-                  ),
+                  if (hasAnySource)
+                    _VodPill(
+                      icon: Icons.search,
+                      label: _searchQuery.isEmpty ? 'Search' : 'Search: $_searchQuery',
+                      active: _searchQuery.isNotEmpty,
+                      onTap: _openSearchDialog,
+                    ),
                 ],
               ),
             ),
@@ -557,32 +574,63 @@ class _ZivoVodScreenState extends State<ZivoVodScreen> {
             Expanded(
               child: _isLoading
                   ? const Center(child: CircularProgressIndicator(color: Color(0xFFE50914)))
-                  : _errorMsg != null
+                  : !hasAnySource
                       ? Center(
-                          child: Text(_errorMsg!, style: const TextStyle(color: Colors.redAccent)),
-                        )
-                      : filtered.isEmpty
-                          ? const Center(
-                              child: Text('No titles found.', style: TextStyle(color: Colors.white60)),
-                            )
-                          : GridView.builder(
-                              padding: const EdgeInsets.all(20),
-                              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 6,
-                                childAspectRatio: 0.66,
-                                crossAxisSpacing: 14,
-                                mainAxisSpacing: 16,
-                              ),
-                              itemCount: filtered.length,
-                              itemBuilder: (_, idx) {
-                                final item = filtered[idx];
-                                return _VodPosterCard(
-                                  item: item,
-                                  autofocus: idx == 0,
-                                  onTap: () => _openDetails(item),
-                                );
-                              },
+                          child: Padding(
+                            padding: const EdgeInsets.all(36),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.video_library_outlined, size: 64, color: Colors.white30),
+                                const SizedBox(height: 16),
+                                const Text(
+                                  'No VOD Source Connected',
+                                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white),
+                                ),
+                                const SizedBox(height: 10),
+                                const Text(
+                                  'Open Settings → Playlists & APIs to sign in to Plex (via plex.tv/link) or add an Xtream Codes account to browse Movies and TV Shows.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(fontSize: 15, color: Colors.white60, height: 1.4),
+                                ),
+                                const SizedBox(height: 22),
+                                _VodPill(
+                                  autofocus: true,
+                                  icon: Icons.arrow_back,
+                                  label: 'Go Back',
+                                  active: true,
+                                  onTap: () => Navigator.pop(context),
+                                ),
+                              ],
                             ),
+                          ),
+                        )
+                      : _errorMsg != null
+                          ? Center(
+                              child: Text(_errorMsg!, style: const TextStyle(color: Colors.redAccent)),
+                            )
+                          : filtered.isEmpty
+                              ? const Center(
+                                  child: Text('No titles found.', style: TextStyle(color: Colors.white60)),
+                                )
+                              : GridView.builder(
+                                  padding: const EdgeInsets.all(20),
+                                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: 6,
+                                    childAspectRatio: 0.66,
+                                    crossAxisSpacing: 14,
+                                    mainAxisSpacing: 16,
+                                  ),
+                                  itemCount: filtered.length,
+                                  itemBuilder: (_, idx) {
+                                    final item = filtered[idx];
+                                    return _VodPosterCard(
+                                      item: item,
+                                      autofocus: idx == 0,
+                                      onTap: () => _openDetails(item),
+                                    );
+                                  },
+                                ),
             ),
           ],
         ),
@@ -638,8 +686,12 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
     _inWatchlist = widget.isInWatchlist;
     _overview = widget.item.synopsis;
     _loadResumeProgress();
-    if (widget.item.mediaType == 'series' && widget.item.sourceType == 'xtream') {
-      _loadXtreamEpisodes();
+    if (widget.item.mediaType == 'series') {
+      if (widget.item.sourceType == 'plex') {
+        _loadPlexEpisodes();
+      } else if (widget.item.sourceType == 'xtream') {
+        _loadXtreamEpisodes();
+      }
     }
     if (widget.tmdbKey.isNotEmpty) {
       _fetchTmdbMetadata();
@@ -649,6 +701,34 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
   Future<void> _loadResumeProgress() async {
     final prog = await ZivoPrefs.getWatchProgress(widget.item.id);
     if (mounted) setState(() => _savedProgress = prog);
+  }
+
+  Future<void> _loadPlexEpisodes() async {
+    setState(() => _loadingEpisodes = true);
+    try {
+      final seasons = await PlexService.fetchChildren(widget.item.rawId);
+      final parsed = <VodEpisode>[];
+      for (final season in seasons) {
+        final eps = await PlexService.fetchChildren(season.ratingKey);
+        final seasonLabel = season.index > 0 ? season.index.toString() : season.title;
+        for (final ep in eps) {
+          if (ep.streamUrl.isEmpty) continue;
+          final epTitle = ep.index > 0
+              ? 'E${ep.index.toString().padLeft(2, '0')} • ${ep.title}'
+              : ep.title;
+          parsed.add(VodEpisode(
+            id: ep.ratingKey,
+            season: seasonLabel,
+            title: epTitle,
+            url: ep.streamUrl,
+            thumbUrl: ep.posterUrl,
+            plot: ep.synopsis,
+          ));
+        }
+      }
+      if (mounted) setState(() => _episodes = parsed);
+    } catch (_) {}
+    if (mounted) setState(() => _loadingEpisodes = false);
   }
 
   Future<void> _loadXtreamEpisodes() async {
@@ -845,7 +925,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
                               _InfoBadge(label: '★ ${widget.item.rating}', color: Colors.amber),
                             if (_tmdbRating.isNotEmpty)
                               _InfoBadge(label: 'TMDB $_tmdbRating', color: Colors.cyanAccent),
-                            _InfoBadge(label: widget.item.mediaType.toUpperCase()),
+                            _InfoBadge(label: widget.item.sourceType.toUpperCase()),
                           ],
                         ),
                         const SizedBox(height: 16),
@@ -881,6 +961,7 @@ class _VodDetailsScreenState extends State<_VodDetailsScreen> {
                                 ),
                               ),
                             _VodPill(
+                              autofocus: widget.item.streamUrl.isEmpty,
                               icon: _inWatchlist ? Icons.bookmark : Icons.bookmark_border,
                               label: _inWatchlist ? 'In Watchlist' : 'Add to Watchlist',
                               onTap: () {
@@ -1190,6 +1271,10 @@ class _ZivoVodPlayerScreenState extends State<ZivoVodPlayerScreen> {
                     ),
                     const SizedBox(width: 8),
                     ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFE50914),
+                        foregroundColor: Colors.white,
+                      ),
                       onPressed: () async {
                         setDlg(() => searching = true);
                         try {
@@ -1239,13 +1324,18 @@ class _ZivoVodPlayerScreenState extends State<ZivoVodPlayerScreen> {
           ),
           actions: [
             TextButton(
+              style: TextButton.styleFrom(foregroundColor: Colors.white70),
               onPressed: () {
                 _player.setSubtitleTrack(SubtitleTrack.no());
                 Navigator.pop(ctx);
               },
               child: const Text('Disable Subtitles'),
             ),
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+            TextButton(
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Close'),
+            ),
           ],
         ),
       ),
@@ -1499,7 +1589,6 @@ class _ZivoVodPlayerScreenState extends State<ZivoVodPlayerScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          // Always-visible stream badges
                           Row(
                             children: [
                               _InfoBadge(label: _resBadgeText(), color: Colors.cyanAccent),
