@@ -13,6 +13,9 @@ const String kGithubRepo = 'mz2005-cmd/ZIVO-tv';
 const String kLatestReleaseApi = 'https://api.github.com/repos/$kGithubRepo/releases/latest';
 const String kPortalUrl = 'https://mz2005-cmd.github.io/ZIVO-tv/upgrade.html';
 
+const String kBakedAppVersion = String.fromEnvironment('ZIVO_APP_VERSION', defaultValue: '');
+const String kBakedBuildNumber = String.fromEnvironment('ZIVO_BUILD_NUMBER', defaultValue: '');
+
 const String kPrefAppLang = 'zivo_app_lang';
 const String kPrefSaveLogin = 'zivo_save_login';
 const String kPrefAnimations = 'zivo_animations';
@@ -138,6 +141,8 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
   String _updateStatus = '';
   bool _checkingUpdate = false;
   bool _downloadingUpdate = false;
+  double? _downloadProgress;
+  String _downloadDetail = '';
 
   static const _tabs = [
     (Icons.dashboard_customize, 'General & Home'),
@@ -159,13 +164,18 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
     final tmdb = await ZivoPrefs.getTmdbApiKey();
-    String version = '1.0.0';
-    String buildNum = '1';
-    try {
-      final info = await PackageInfo.fromPlatform();
-      version = info.version;
-      buildNum = info.buildNumber;
-    } catch (_) {}
+
+    String version = kBakedAppVersion;
+    String buildNum = kBakedBuildNumber;
+    if (version.isEmpty || buildNum.isEmpty) {
+      try {
+        final info = await PackageInfo.fromPlatform();
+        if (version.isEmpty) version = info.version;
+        if (buildNum.isEmpty) buildNum = info.buildNumber;
+      } catch (_) {}
+    }
+    if (version.isEmpty) version = '1.0.0';
+    if (buildNum.isEmpty) buildNum = '1';
 
     if (!mounted) return;
     setState(() {
@@ -552,7 +562,7 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     );
   }
 
-  // ---------------- GITHUB APK SELF-UPDATER ----------------
+  // ---------------- GITHUB APK SELF-UPDATER (WITH LIVE PROGRESS BAR) ----------------
 
   bool _isNewerVersion(String latestRaw, String currentRaw) {
     List<int> parseParts(String s) {
@@ -635,15 +645,63 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
 
     setState(() {
       _downloadingUpdate = true;
+      _downloadProgress = 0.0;
+      _downloadDetail = 'Connecting to GitHub...';
       _updateStatus = 'Downloading $_latestVersion...';
     });
+
+    final client = http.Client();
+    IOSink? sink;
     try {
-      final dl = await http.get(Uri.parse(_latestApkUrl)).timeout(const Duration(seconds: 60));
+      final request = http.Request('GET', Uri.parse(_latestApkUrl));
+      final response = await client.send(request).timeout(const Duration(seconds: 25));
+
+      if (response.statusCode != 200) {
+        throw Exception('HTTP ${response.statusCode}');
+      }
+
+      final totalBytes = response.contentLength ?? 0;
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/zivo_update.apk');
-      await file.writeAsBytes(dl.bodyBytes);
+      if (await file.exists()) await file.delete();
+      sink = file.openWrite();
+
+      int receivedBytes = 0;
+      int lastUpdateMs = 0;
+
+      await for (final chunk in response.stream) {
+        sink.add(chunk);
+        receivedBytes += chunk.length;
+
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (nowMs - lastUpdateMs >= 120 || (totalBytes > 0 && receivedBytes >= totalBytes)) {
+          lastUpdateMs = nowMs;
+          final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
+          if (mounted) {
+            setState(() {
+              if (totalBytes > 0) {
+                final ratio = (receivedBytes / totalBytes).clamp(0.0, 1.0);
+                final pct = (ratio * 100).round();
+                final mbTotal = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
+                _downloadProgress = ratio;
+                _downloadDetail = '$pct%  •  $mbDone MB / $mbTotal MB';
+              } else {
+                _downloadProgress = null;
+                _downloadDetail = '$mbDone MB downloaded...';
+              }
+            });
+          }
+        }
+      }
+
+      await sink.flush();
+      await sink.close();
+      sink = null;
+
       if (mounted) {
         setState(() {
+          _downloadProgress = 1.0;
+          _downloadDetail = 'Download complete — opening installer...';
           _updateStatus = 'Launching installer for $_latestVersion...';
           _downloadingUpdate = false;
         });
@@ -653,9 +711,14 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
       if (mounted) {
         setState(() {
           _updateStatus = 'Download failed: $e';
+          _downloadDetail = '';
+          _downloadProgress = null;
           _downloadingUpdate = false;
         });
       }
+    } finally {
+      await sink?.close();
+      client.close();
     }
   }
 
@@ -964,20 +1027,75 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
                   ? 'Checking GitHub releases...'
                   : '$_latestVersion  •  ${_updateStatus.isEmpty ? "Tap to re-check" : _updateStatus}',
               trailing: const Icon(Icons.refresh, color: Colors.white54),
-              onTap: _checkingUpdate ? () {} : _checkLatestVersionOnly,
+              onTap: _checkingUpdate || _downloadingUpdate ? () {} : _checkLatestVersionOnly,
             ),
             _SettingsRow(
-              icon: Icons.system_update,
+              icon: _downloadingUpdate ? Icons.downloading : Icons.system_update,
               title: _downloadingUpdate
                   ? 'Downloading $_latestVersion...'
                   : (_updateAvailable ? 'Download & Install $_latestVersion' : 'Download & Install Latest'),
-              subtitle: _updateAvailable
-                  ? 'Tap to download and install the newer APK'
-                  : 'Button activates automatically when a newer version is available',
+              subtitle: _downloadingUpdate
+                  ? (_downloadDetail.isEmpty ? 'Starting download...' : _downloadDetail)
+                  : (_updateAvailable
+                      ? 'Tap once to download and install the newer APK'
+                      : 'Button activates automatically when a newer version is available'),
               enabled: _updateAvailable && !_downloadingUpdate,
-              highlightColor: _updateAvailable ? accent : null,
+              highlightColor: (_updateAvailable || _downloadingUpdate) ? accent : null,
               onTap: _downloadAndInstallLatest,
             ),
+            if (_downloadingUpdate)
+              Container(
+                margin: const EdgeInsets.only(top: 6, bottom: 12),
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF151C2C),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: accent, width: 1.5),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: accent,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Downloading ZIVO $_latestVersion — please wait...',
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: LinearProgressIndicator(
+                        value: _downloadProgress,
+                        minHeight: 10,
+                        backgroundColor: Colors.white12,
+                        valueColor: AlwaysStoppedAnimation<Color>(accent),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _downloadDetail.isEmpty ? 'Connecting...' : _downloadDetail,
+                      style: const TextStyle(fontSize: 12, color: Colors.white70, fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+              ),
           ],
         );
     }
@@ -1150,7 +1268,7 @@ class _SettingsRowState extends State<_SettingsRow> {
   @override
   Widget build(BuildContext context) {
     final bgColor = !widget.enabled
-        ? const Color(0xFF101521)
+        ? (widget.highlightColor != null ? widget.highlightColor!.withValues(alpha: 0.45) : const Color(0xFF101521))
         : (widget.highlightColor != null
             ? widget.highlightColor!
             : (_focused ? const Color(0xFF1F2B45) : const Color(0xFF151C2C)));
@@ -1186,7 +1304,7 @@ class _SettingsRowState extends State<_SettingsRow> {
               ),
             ),
             child: Opacity(
-              opacity: widget.enabled ? 1.0 : 0.45,
+              opacity: widget.enabled ? 1.0 : 0.65,
               child: Row(
                 children: [
                   Icon(widget.icon, color: Colors.white70, size: 22),
