@@ -186,7 +186,7 @@ def normalize_m3u(filepath: str, latencies: dict[str, int]) -> None:
     with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
         lines = [line.rstrip("\r\n") for line in f]
 
-    header = "#EXTM3U"
+        header = '#EXTM3U x-tvg-url="https://mz2005-cmd.github.io/ZIVO-tv/playlists/epg.xml.gz" url-tvg="https://mz2005-cmd.github.io/ZIVO-tv/playlists/epg.xml.gz"'
 
     # Numbered prefixes guarantee top placement in BOTH Playlist Order and A-Z Sort
     top_buckets = {
@@ -215,7 +215,7 @@ def normalize_m3u(filepath: str, latencies: dict[str, int]) -> None:
         if not line.strip():
             continue
         if line.startswith("#EXTM3U"):
-            header = line
+            continue
         elif line.startswith("#EXTINF"):
             current_extinf = line
             extra_lines = []
