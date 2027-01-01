@@ -130,9 +130,14 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
   String _xtreamUser = '';
   String _xtreamPass = '';
 
-  String _appVersion = '1.0.0';
+  String _installedVersion = '1.0.0';
+  String _installedBuild = '1';
+  String _latestVersion = 'Checking...';
+  String _latestApkUrl = '';
+  bool _updateAvailable = false;
   String _updateStatus = '';
   bool _checkingUpdate = false;
+  bool _downloadingUpdate = false;
 
   static const _tabs = [
     (Icons.dashboard_customize, 'General & Home'),
@@ -155,9 +160,11 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
     final prefs = await SharedPreferences.getInstance();
     final tmdb = await ZivoPrefs.getTmdbApiKey();
     String version = '1.0.0';
+    String buildNum = '1';
     try {
       final info = await PackageInfo.fromPlatform();
-      version = '${info.version} (${info.buildNumber})';
+      version = info.version;
+      buildNum = info.buildNumber;
     } catch (_) {}
 
     if (!mounted) return;
@@ -180,8 +187,11 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
       _xtreamServer = prefs.getString(kSharedXtreamServerKey) ?? '';
       _xtreamUser = prefs.getString(kSharedXtreamUserKey) ?? '';
       _xtreamPass = prefs.getString(kSharedXtreamPassKey) ?? '';
-      _appVersion = version;
+      _installedVersion = version;
+      _installedBuild = buildNum;
     });
+
+    _checkLatestVersionOnly();
   }
 
   Future<void> _saveString(String key, String value) async {
@@ -544,24 +554,47 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
 
   // ---------------- GITHUB APK SELF-UPDATER ----------------
 
-  Future<void> _checkForUpdates() async {
+  bool _isNewerVersion(String latestRaw, String currentRaw) {
+    List<int> parseParts(String s) {
+      final clean = s.trim().toLowerCase().replaceFirst(RegExp(r'^v'), '').split('+').first.split('-').first;
+      return clean.split('.').map((p) => int.tryParse(p) ?? 0).toList();
+    }
+
+    final latest = parseParts(latestRaw);
+    final current = parseParts(currentRaw);
+    final maxLen = latest.length > current.length ? latest.length : current.length;
+    for (int i = 0; i < maxLen; i++) {
+      final l = i < latest.length ? latest[i] : 0;
+      final c = i < current.length ? current[i] : 0;
+      if (l > c) return true;
+      if (l < c) return false;
+    }
+    return false;
+  }
+
+  Future<void> _checkLatestVersionOnly() async {
+    if (!mounted) return;
     setState(() {
       _checkingUpdate = true;
-      _updateStatus = 'Checking GitHub releases...';
+      _latestVersion = 'Checking...';
+      _updateStatus = '';
     });
     try {
       final resp = await http.get(Uri.parse(kLatestReleaseApi)).timeout(const Duration(seconds: 12));
       if (resp.statusCode != 200) {
-        setState(() {
-          _updateStatus = 'Could not reach GitHub (${resp.statusCode}).';
-          _checkingUpdate = false;
-        });
+        if (mounted) {
+          setState(() {
+            _latestVersion = 'Unavailable (HTTP ${resp.statusCode})';
+            _updateAvailable = false;
+            _checkingUpdate = false;
+          });
+        }
         return;
       }
-      final data = jsonDecode(resp.body) as Map<String, dynamic>;
-      final tag = (data['tag_name'] ?? 'latest').toString();
+      final data = jsonDecode(resp.body) as Map;
+      final tag = (data['tag_name'] ?? '').toString().trim();
       final assets = (data['assets'] as List?) ?? [];
-      String? apkUrl;
+      String apkUrl = '';
       for (final a in assets) {
         if (a is Map && (a['name'] ?? '').toString().endsWith('.apk')) {
           apkUrl = (a['browser_download_url'] ?? '').toString();
@@ -569,37 +602,58 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
         }
       }
 
-      if (!Platform.isAndroid) {
+      final hasUpdate = tag.isNotEmpty && _isNewerVersion(tag, _installedVersion) && apkUrl.isNotEmpty;
+      if (mounted) {
         setState(() {
-          _updateStatus = 'Latest release: $tag (APK install is Android only).';
+          _latestVersion = tag.isEmpty ? 'No release found' : tag;
+          _latestApkUrl = apkUrl;
+          _updateAvailable = hasUpdate;
+          _updateStatus = hasUpdate
+              ? 'Newer version $tag is ready to install.'
+              : 'You are already on the latest version.';
           _checkingUpdate = false;
         });
-        return;
       }
-
-      if (apkUrl == null || apkUrl.isEmpty) {
+    } catch (e) {
+      if (mounted) {
         setState(() {
-          _updateStatus = 'Latest release $tag has no APK asset yet.';
+          _latestVersion = 'Check failed';
+          _updateAvailable = false;
+          _updateStatus = 'Could not reach GitHub: $e';
           _checkingUpdate = false;
         });
-        return;
       }
+    }
+  }
 
-      setState(() => _updateStatus = 'Downloading $tag...');
-      final dl = await http.get(Uri.parse(apkUrl)).timeout(const Duration(seconds: 60));
+  Future<void> _downloadAndInstallLatest() async {
+    if (!_updateAvailable || _latestApkUrl.isEmpty || _downloadingUpdate) return;
+    if (!Platform.isAndroid) {
+      setState(() => _updateStatus = 'APK installation is only supported on Android / Firestick / Shield.');
+      return;
+    }
+
+    setState(() {
+      _downloadingUpdate = true;
+      _updateStatus = 'Downloading $_latestVersion...';
+    });
+    try {
+      final dl = await http.get(Uri.parse(_latestApkUrl)).timeout(const Duration(seconds: 60));
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/zivo_update.apk');
       await file.writeAsBytes(dl.bodyBytes);
-      setState(() {
-        _updateStatus = 'Launching installer for $tag...';
-        _checkingUpdate = false;
-      });
+      if (mounted) {
+        setState(() {
+          _updateStatus = 'Launching installer for $_latestVersion...';
+          _downloadingUpdate = false;
+        });
+      }
       await OpenFilex.open(file.path);
     } catch (e) {
       if (mounted) {
         setState(() {
-          _updateStatus = 'Update check failed: $e';
-          _checkingUpdate = false;
+          _updateStatus = 'Download failed: $e';
+          _downloadingUpdate = false;
         });
       }
     }
@@ -897,16 +951,32 @@ class _ZivoSettingsScreenState extends State<ZivoSettingsScreen> {
           padding: const EdgeInsets.all(24),
           children: [
             _SettingsRow(
-              icon: Icons.info_outline,
-              title: 'ZIVO TV Version',
-              subtitle: '$_appVersion  •  Repo: $kGithubRepo',
+              icon: Icons.verified_outlined,
+              title: 'Current Installed Version',
+              subtitle: 'v$_installedVersion (Build $_installedBuild)  •  $kGithubRepo',
+              enabled: false,
               onTap: () {},
             ),
             _SettingsRow(
+              icon: Icons.cloud_outlined,
+              title: 'Latest Version on GitHub',
+              subtitle: _checkingUpdate
+                  ? 'Checking GitHub releases...'
+                  : '$_latestVersion  •  ${_updateStatus.isEmpty ? "Tap to re-check" : _updateStatus}',
+              trailing: const Icon(Icons.refresh, color: Colors.white54),
+              onTap: _checkingUpdate ? () {} : _checkLatestVersionOnly,
+            ),
+            _SettingsRow(
               icon: Icons.system_update,
-              title: _checkingUpdate ? 'Checking for Updates...' : 'Check for GitHub Release Update',
-              subtitle: _updateStatus.isEmpty ? 'Downloads & installs latest APK on Android' : _updateStatus,
-              onTap: _checkingUpdate ? () {} : _checkForUpdates,
+              title: _downloadingUpdate
+                  ? 'Downloading $_latestVersion...'
+                  : (_updateAvailable ? 'Download & Install $_latestVersion' : 'Download & Install Latest'),
+              subtitle: _updateAvailable
+                  ? 'Tap to download and install the newer APK'
+                  : 'Button activates automatically when a newer version is available',
+              enabled: _updateAvailable && !_downloadingUpdate,
+              highlightColor: _updateAvailable ? accent : null,
+              onTap: _downloadAndInstallLatest,
             ),
           ],
         );
@@ -1056,6 +1126,8 @@ class _SettingsRow extends StatefulWidget {
   final String title;
   final String subtitle;
   final Widget? trailing;
+  final bool enabled;
+  final Color? highlightColor;
   final VoidCallback onTap;
 
   const _SettingsRow({
@@ -1063,6 +1135,8 @@ class _SettingsRow extends StatefulWidget {
     required this.title,
     required this.subtitle,
     this.trailing,
+    this.enabled = true,
+    this.highlightColor,
     required this.onTap,
   });
 
@@ -1075,12 +1149,21 @@ class _SettingsRowState extends State<_SettingsRow> {
 
   @override
   Widget build(BuildContext context) {
+    final bgColor = !widget.enabled
+        ? const Color(0xFF101521)
+        : (widget.highlightColor != null
+            ? widget.highlightColor!
+            : (_focused ? const Color(0xFF1F2B45) : const Color(0xFF151C2C)));
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Focus(
+        canRequestFocus: widget.enabled,
+        skipTraversal: !widget.enabled,
         onFocusChange: (f) => setState(() => _focused = f),
         onKeyEvent: (_, e) {
-          if (e is KeyDownEvent &&
+          if (widget.enabled &&
+              e is KeyDownEvent &&
               (e.logicalKey == LogicalKeyboardKey.select ||
                   e.logicalKey == LogicalKeyboardKey.enter ||
                   e.logicalKey == LogicalKeyboardKey.gameButtonA)) {
@@ -1090,40 +1173,43 @@ class _SettingsRowState extends State<_SettingsRow> {
           return KeyEventResult.ignored;
         },
         child: GestureDetector(
-          onTap: widget.onTap,
+          onTap: widget.enabled ? widget.onTap : null,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 110),
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             decoration: BoxDecoration(
-              color: _focused ? const Color(0xFF1F2B45) : const Color(0xFF151C2C),
+              color: bgColor,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: _focused ? Colors.white : Colors.white12,
-                width: _focused ? 2 : 1,
+                color: _focused && widget.enabled ? Colors.white : Colors.white12,
+                width: _focused && widget.enabled ? 2 : 1,
               ),
             ),
-            child: Row(
-              children: [
-                Icon(widget.icon, color: Colors.white70, size: 22),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        widget.title,
-                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        widget.subtitle,
-                        style: const TextStyle(fontSize: 12, color: Colors.white54),
-                      ),
-                    ],
+            child: Opacity(
+              opacity: widget.enabled ? 1.0 : 0.45,
+              child: Row(
+                children: [
+                  Icon(widget.icon, color: Colors.white70, size: 22),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.title,
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          widget.subtitle,
+                          style: const TextStyle(fontSize: 12, color: Colors.white70),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                if (widget.trailing != null) ExcludeFocus(child: widget.trailing!),
-              ],
+                  if (widget.trailing != null) ExcludeFocus(child: widget.trailing!),
+                ],
+              ),
             ),
           ),
         ),
