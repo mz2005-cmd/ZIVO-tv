@@ -26,10 +26,13 @@ jobs:
       - name: 4. Normalize M3U group presets (4K, 1080p, Sports + Country)
         run: python scripts/normalize_groups.py
 
-      - name: 5. Commit updated clean playlists (without triggering APK rebuild)
+      - name: 5. Build lightweight EPG (XMLTV + JSON)
+        run: python scripts/build_epg.py
+
+      - name: 6. Commit updated clean playlists & EPG (without triggering APK rebuild)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add playlists/*.m3u
-          git diff --staged --quiet || git commit -m "Update verified IPTV playlists [skip ci]"
+          git add playlists/*.m3u playlists/epg.xml.gz playlists/epg.json
+          git diff --staged --quiet || git commit -m "Update verified IPTV playlists & EPG [skip ci]"
           git push
