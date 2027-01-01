@@ -15,6 +15,8 @@ import 'multiview_screen.dart';
 import 'zivo_prefs.dart';
 import 'home_screen.dart';
 import 'search_screen.dart';
+import 'epg_guide_screen.dart';
+import 'stalker_service.dart';
 
 const bool kEnablePaywall = false;
 const int kFreeFavoriteLimit = 5;
@@ -439,7 +441,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _reconnectTimer?.cancel();
         _reconnectTimer = Timer(const Duration(seconds: 2), () {
           if (mounted && _playingChannel != null) {
-            _player.open(Media(_playingChannel!.url));
+            _startChannelPlayback(_playingChannel!);
           }
         });
       } else {
@@ -747,7 +749,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   String _getCurrentProgram(TvChannel ch) {
     if (ch.tvgId.isEmpty || _epgSchedule.isEmpty) return '';
-    final list = _epgSchedule[ch.tvgId];
+    final list = _epgSchedule[ch.tvgId] ?? _epgSchedule[ch.tvgId.split('@').first];
     if (list is! List) return '';
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     for (final entry in list) {
@@ -776,6 +778,39 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final url = _activePlaylist.url;
 
+      // 1. Stalker / MAG Portal playlist
+      if (url.startsWith('stalker://')) {
+        final payload = url.substring('stalker://'.length);
+        final parts = payload.split('|');
+        if (parts.length < 2) throw Exception('Invalid Stalker Portal configuration.');
+        final portal = Uri.decodeComponent(parts[0]);
+        final mac = Uri.decodeComponent(parts[1]);
+
+        final stalkerChannels = await StalkerPortalService.fetchChannels(portal, mac);
+        final parsed = stalkerChannels.map((sc) {
+          final country = _inferCountry(sc.name, sc.groupTitle, '');
+          final cmdUri = 'stalker_cmd://${Uri.encodeComponent(portal)}|${Uri.encodeComponent(mac)}|${Uri.encodeComponent(sc.cmd)}';
+          return TvChannel(
+            name: sc.name,
+            url: cmdUri,
+            logo: sc.logo,
+            category: _mapGroupToCategory(sc.groupTitle),
+            groupTitle: sc.groupTitle,
+            countryCode: country,
+            language: _inferLanguage(sc.name, sc.groupTitle, country),
+            advertisedQuality: _inferResolution(sc.name),
+          );
+        }).toList();
+
+        if (!mounted) return;
+        setState(() {
+          _allChannels = parsed;
+          _isLoading = false;
+        });
+        return;
+      }
+
+      // 2. Xtream Codes playlist
       if (url.contains('/get.php?')) {
         final uri = Uri.parse(url);
         final user = uri.queryParameters['username'] ?? '';
@@ -819,6 +854,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
             final name = (s['name'] ?? 'Unknown Channel').toString();
             final logo = (s['stream_icon'] ?? '').toString();
+            final tvgId = (s['epg_channel_id'] ?? '').toString();
             final catId = (s['category_id'] ?? '').toString();
             final rawGroup = (catNames[catId] ?? 'General').toString();
             final country = _inferCountry(name, rawGroup, '');
@@ -828,6 +864,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 name: name,
                 url: '$base/live/$u/$p/$streamId.$ext',
                 logo: logo,
+                tvgId: tvgId,
                 category: _mapGroupToCategory(rawGroup),
                 groupTitle: rawGroup.isEmpty ? 'General' : rawGroup,
                 countryCode: country,
@@ -846,6 +883,7 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
 
+      // 3. Standard M3U playlist
       final response = await http.get(Uri.parse(url), headers: headers).timeout(const Duration(seconds: 45));
       if (response.statusCode != 200) throw Exception('HTTP ${response.statusCode}');
       final parsed = await compute(parseM3uPlaylist, response.body);
@@ -863,7 +901,68 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  // ---------------- NEW HOME DASHBOARD & GLOBAL SEARCH ----------------
+  // ---------------- TV GUIDE & CATCH-UP ----------------
+
+  void _openTvGuideScreen() {
+    _player.pause();
+    final guideChannels = _allChannels
+        .where((c) => !_hiddenUrls.contains(c.url))
+        .map((c) => EpgGuideChannel(
+              name: c.name,
+              url: c.url,
+              logo: c.logo,
+              tvgId: c.tvgId,
+              groupTitle: c.groupTitle,
+              supportsCatchup: c.url.contains('/live/'),
+            ))
+        .toList();
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EpgGuideScreen(
+          channels: guideChannels,
+          epgSchedule: _epgSchedule,
+          accentColor: _accentColor,
+          onPlayLive: (gCh) {
+            Navigator.pop(context);
+            final found = _allChannels.firstWhere(
+              (c) => c.url == gCh.url,
+              orElse: () => TvChannel(
+                name: gCh.name,
+                url: gCh.url,
+                logo: gCh.logo,
+                tvgId: gCh.tvgId,
+                category: _mapGroupToCategory(gCh.groupTitle),
+                groupTitle: gCh.groupTitle,
+                countryCode: 'OTHER',
+                language: 'Other',
+                advertisedQuality: _inferResolution(gCh.name),
+              ),
+            );
+            _playChannelDirectly(found);
+          },
+          onPlayCatchup: (gCh, catchupUrl, programTitle) {
+            Navigator.pop(context);
+            final catchupChannel = TvChannel(
+              name: '${gCh.name} • $programTitle (Catch-Up)',
+              url: catchupUrl,
+              logo: gCh.logo,
+              tvgId: gCh.tvgId,
+              category: _mapGroupToCategory(gCh.groupTitle),
+              groupTitle: gCh.groupTitle,
+              countryCode: 'OTHER',
+              language: 'Other',
+              advertisedQuality: 'Catch-Up',
+            );
+            _playChannelDirectly(catchupChannel);
+          },
+        ),
+      ),
+    );
+  }
+
+  // ---------------- HOME DASHBOARD & GLOBAL SEARCH ----------------
 
   void _openMoviesPage() {
     Navigator.push(
@@ -1322,7 +1421,30 @@ class _HomeScreenState extends State<HomeScreen> {
       _videoHeight = 0;
     });
     _recordWatched(channel);
-    await _player.open(Media(channel.url));
+
+    String playableUrl = channel.url;
+    if (playableUrl.startsWith('stalker_cmd://')) {
+      try {
+        final payload = playableUrl.substring('stalker_cmd://'.length);
+        final parts = payload.split('|');
+        if (parts.length >= 3) {
+          final portal = Uri.decodeComponent(parts[0]);
+          final mac = Uri.decodeComponent(parts[1]);
+          final cmd = Uri.decodeComponent(parts[2]);
+          playableUrl = await StalkerPortalService.resolveStreamUrl(portal, mac, cmd);
+        }
+      } catch (e) {
+        if (mounted) {
+          setState(() {
+            _isBuffering = false;
+            _playerError = 'Stalker link failed: $e';
+          });
+        }
+        return;
+      }
+    }
+
+    await _player.open(Media(playableUrl));
     await _player.setVolume(_isMuted ? 0.0 : 100.0);
     await _player.setRate(_playbackSpeed);
   }
@@ -1411,22 +1533,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openExitConfirmDialog() {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1A1A20),
-        title: Row(children: [Icon(Icons.exit_to_app, color: _accentColor), const SizedBox(width: 10), const Text('Exit ZIVO?', style: TextStyle(fontWeight: FontWeight.bold))]),
-        content: const Text('This will stop active streams and completely close ZIVO to free memory.'),
-        actions: [
-          TvFocusableCard(autofocus: true, backgroundColor: const Color(0xFF2B2B33), borderRadius: 8, onTap: () => Navigator.pop(ctx), child: const Padding(padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10), child: Text('Continue Watching', style: TextStyle(fontWeight: FontWeight.bold)))),
-          const SizedBox(width: 8),
-          TvFocusableCard(backgroundColor: _accentColor, borderRadius: 8, onTap: () { Navigator.pop(ctx); _shutdownApp(); }, child: const Padding(padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10), child: Text('Exit App', style: TextStyle(fontWeight: FontWeight.bold)))),
-        ],
-      ),
-    );
-  }
-
   void _openStreamToolsMenu() {
     if (_playingChannel == null) return;
     _fsAutoHideTimer?.cancel();
@@ -1458,6 +1564,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       _toolTile(autofocus: true, icon: isFav ? Icons.star : Icons.star_border, iconColor: const Color(0xFFFFB300), label: isFav ? 'Remove from Favorites' : 'Add to Favorites', onTap: () async { await _toggleFavorite(_playingChannel!); setDialogState(() {}); }),
+                      const SizedBox(height: 8),
+                      _toolTile(icon: Icons.calendar_view_day, iconColor: Colors.cyanAccent, label: 'Open TV Guide & Catch-Up', onTap: () { Navigator.pop(dialogContext); _openTvGuideScreen(); }),
                       const SizedBox(height: 8),
                       _toolTile(icon: Icons.grid_view_rounded, iconColor: const Color(0xFF00E676), label: 'Open Multi-View (2 or 4 Streams)', onTap: () { Navigator.pop(dialogContext); _openMultiViewScreen(); }),
                       const SizedBox(height: 8),
@@ -1784,7 +1892,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     onTap: () { Navigator.pop(dialogContext); _openApolloSettingsScreen(); },
                     child: const Padding(
                       padding: EdgeInsets.symmetric(vertical: 10),
-                      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.settings, size: 18), SizedBox(width: 8), Text('Manage Xtream & M3U in Settings', style: TextStyle(fontWeight: FontWeight.bold))]),
+                      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.settings, size: 18), SizedBox(width: 8), Text('Manage Xtream, Stalker & M3U', style: TextStyle(fontWeight: FontWeight.bold))]),
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -1807,7 +1915,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                                   child: Row(
                                     children: [
-                                      Icon(isActive ? Icons.check_circle : (pl.isPreset ? Icons.verified : Icons.vpn_key), size: 18, color: Colors.white),
+                                      Icon(isActive ? Icons.check_circle : (pl.isPreset ? Icons.verified : (pl.url.startsWith('stalker://') ? Icons.router : Icons.vpn_key)), size: 18, color: Colors.white),
                                       const SizedBox(width: 10),
                                       Expanded(child: Text(pl.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
                                     ],
@@ -2374,6 +2482,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                       child: Text('LIVE TV', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white38, letterSpacing: 1.2)),
                                     ),
                                   _buildSidebarItem(icon: Icons.grid_view_rounded, label: 'Multi-View (2×2)', iconColor: const Color(0xFF00E676), onTap: _openMultiViewScreen),
+                                  _buildSidebarItem(icon: Icons.calendar_view_day, label: 'TV Guide & Catch-Up', iconColor: Colors.cyanAccent, onTap: _openTvGuideScreen),
                                   ...List.generate(visibleSidebarCategories.length, (i) {
                                     final cat = visibleSidebarCategories[i];
                                     return _buildSidebarItem(
